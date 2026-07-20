@@ -16,19 +16,24 @@ Legend: `[ ]` not started · `[~]` in progress · `[x]` done
 **Goal:** `docker compose up` boots a healthy, empty system (no features yet).
 **Depends on:** nothing — do this first.
 
-- [ ] Go module + directory layout (`cmd/app`, `internal/...` packages per §2/§3) — PRD §2, §3
-- [ ] `app api` / `app worker` / `app all` subcommands — PRD §2
-- [ ] docker-compose.yml: `api`, `worker`, `postgres`, `minio` services — PRD §2, §11
-- [ ] Config via env vars (`DATABASE_URL`, `S3_*`, `LLM_PROVIDER`, `LLM_API_KEY`, `WORKER_CONCURRENCY`, retry/backoff) — PRD §11
-- [ ] golang-migrate wiring, migrations applied at startup — PRD §3, §6
-- [ ] DB schema migration: `transcripts`, `messages`, `jobs` tables + `idx_jobs_pending` — PRD §6 (full DDL given, use verbatim)
-- [ ] MinIO bucket auto-create at startup — PRD §11
-- [ ] Write static `_schema.md` into bucket at startup (code-owned content; see brainstorm decision below) — PRD §7
-- [ ] `GET /healthz` (DB + object store reachability) — PRD §11
-- [ ] Structured logging with `transcript_id`/`job_id` on pipeline lines — PRD §11
+- [x] Go module + directory layout (`cmd/app`, `internal/...` packages per §2/§3) — PRD §2, §3
+- [x] `app api` / `app worker` / `app all` subcommands — PRD §2
+- [x] docker-compose.yml: `api`, `worker`, `postgres`, `minio` services — PRD §2, §11
+- [x] Config via env vars — implemented: `HTTP_ADDR`, `LOG_LEVEL`, `DATABASE_URL`, `S3_*`. Deferred: `LLM_PROVIDER`, `LLM_API_KEY`, `WORKER_CONCURRENCY`, retry/backoff — nothing consumes them yet (M3/M5) — PRD §11
+- [x] Migrations: hand-rolled runner (`internal/db/migrate.go`), not golang-migrate — see decision below — PRD §3, §6
+- [x] DB schema migration: `transcripts`, `messages`, `jobs` tables + `idx_jobs_pending` — PRD §6 (full DDL, verbatim)
+- [x] MinIO bucket auto-create at startup — PRD §11
+- [x] Write static `_schema.md` into bucket at startup, unconditional overwrite each boot — PRD §7
+- [x] `GET /healthz` (DB + object store reachability) — PRD §11
+- [x] Structured logging via stdlib `log/slog`, JSON handler — PRD §11
 
-> Design note (resolved in brainstorm): `_schema.md` stays fully static/code-owned —
-> no live index, no LLM-driven evolution. Safe to hardcode as a `go:embed`d template.
+> Design notes (resolved in brainstorm):
+> - `_schema.md` stays fully static/code-owned — no live index, no LLM-driven evolution. `go:embed`d in `internal/objectstore/schema.md`.
+> - Migrations: hand-rolled runner instead of golang-migrate (single dev, single Postgres target, no rollback need). Wrapped in a Postgres advisory lock (`internal/db/migrate.go`) since `api` and `worker` boot concurrently in compose and would otherwise race on `CREATE TABLE IF NOT EXISTS` in Postgres's own catalog — hit and fixed this during M0.
+> - Router: stdlib `net/http.ServeMux` (Go 1.22+ method+wildcard routing), no chi — covers the `/memories/{path...}` need called out in the PRD's stack table.
+> - Logging: stdlib `log/slog`, no zerolog/zap.
+
+Verified end-to-end: `docker compose up --build` from a clean volume state brings up all four services with no manual steps; `GET /healthz` returns `200 {"status":"ok",...}`; `_schema.md` confirmed present in the bucket via `mc cat`; a restart re-runs migrations idempotently (no duplicate-apply, no advisory-lock deadlock); `go run ./cmd/app all` works standalone against compose-exposed ports.
 
 ---
 
@@ -115,5 +120,5 @@ Legend: `[ ]` not started · `[~]` in progress · `[x]` done
 ## M8 — Docs & Polish
 **Depends on:** everything above.
 
-- [ ] README with one-command run instructions — PRD §11
+- [x] README with one-command run instructions — PRD §11
 - [ ] Verify `docker compose up` is the actual single command end-to-end (fresh checkout, no cached images/volumes)

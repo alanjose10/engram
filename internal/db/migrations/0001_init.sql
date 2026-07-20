@@ -1,0 +1,41 @@
+-- Initial schema. Verbatim from docs/memory-wiki-prd.md §6.
+
+CREATE TABLE transcripts (
+    id               TEXT PRIMARY KEY,            -- ULID, "tr_" prefix
+    conversation_id  TEXT,
+    occurred_at      TIMESTAMPTZ NOT NULL,
+    ingested_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    metadata         JSONB NOT NULL DEFAULT '{}',
+    idempotency_key  TEXT UNIQUE,
+    payload_hash     TEXT,
+    message_count    INT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE messages (
+    transcript_id  TEXT NOT NULL REFERENCES transcripts(id),
+    seq            INT  NOT NULL,
+    role           TEXT NOT NULL,
+    content        TEXT NOT NULL,
+    occurred_at    TIMESTAMPTZ,
+    PRIMARY KEY (transcript_id, seq)   -- idempotent append + pagination index
+);
+
+CREATE TABLE jobs (
+    id                 BIGSERIAL PRIMARY KEY,
+    transcript_id      TEXT NOT NULL UNIQUE REFERENCES transcripts(id),
+    status             TEXT NOT NULL DEFAULT 'pending'
+                       CHECK (status IN ('pending','processing','done',
+                                         'completed_with_warnings','failed')),
+    attempts           INT NOT NULL DEFAULT 0,
+    max_attempts       INT NOT NULL DEFAULT 3,
+    next_run_at        TIMESTAMPTZ NOT NULL DEFAULT now(),  -- backoff schedule
+    extraction_result  JSONB,        -- crash checkpoint; NULL = not yet extracted
+    warnings           JSONB,        -- e.g. facts that landed in ## Unmerged
+    files_written      JSONB,        -- memory paths touched; set at completion
+    last_error         TEXT,
+    locked_at          TIMESTAMPTZ,  -- stale-lock reaping
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_jobs_pending ON jobs (next_run_at) WHERE status = 'pending';
