@@ -1,0 +1,119 @@
+# Engram — Build Tasks
+
+Tracking file for implementing `docs/memory-wiki-prd.md` ("engram"). Work through
+milestones roughly in order (M0 → M8); within a milestone, tasks without a listed
+dependency on each other can be parallelized (e.g. handed to separate sub-agents).
+
+Each task names the PRD section(s) it implements — **read that section before
+starting the task**, it has the authoritative detail (schemas, exact prompts,
+endpoint shapes) that this file intentionally doesn't repeat.
+
+Legend: `[ ]` not started · `[~]` in progress · `[x]` done
+
+---
+
+## M0 — Scaffolding & Local Infra
+**Goal:** `docker compose up` boots a healthy, empty system (no features yet).
+**Depends on:** nothing — do this first.
+
+- [ ] Go module + directory layout (`cmd/app`, `internal/...` packages per §2/§3) — PRD §2, §3
+- [ ] `app api` / `app worker` / `app all` subcommands — PRD §2
+- [ ] docker-compose.yml: `api`, `worker`, `postgres`, `minio` services — PRD §2, §11
+- [ ] Config via env vars (`DATABASE_URL`, `S3_*`, `LLM_PROVIDER`, `LLM_API_KEY`, `WORKER_CONCURRENCY`, retry/backoff) — PRD §11
+- [ ] golang-migrate wiring, migrations applied at startup — PRD §3, §6
+- [ ] DB schema migration: `transcripts`, `messages`, `jobs` tables + `idx_jobs_pending` — PRD §6 (full DDL given, use verbatim)
+- [ ] MinIO bucket auto-create at startup — PRD §11
+- [ ] Write static `_schema.md` into bucket at startup (code-owned content; see brainstorm decision below) — PRD §7
+- [ ] `GET /healthz` (DB + object store reachability) — PRD §11
+- [ ] Structured logging with `transcript_id`/`job_id` on pipeline lines — PRD §11
+
+> Design note (resolved in brainstorm): `_schema.md` stays fully static/code-owned —
+> no live index, no LLM-driven evolution. Safe to hardcode as a `go:embed`d template.
+
+---
+
+## M1 — Transcript API
+**Goal:** clients can POST/GET transcripts against Postgres; jobs enqueue transactionally.
+**Depends on:** M0.
+
+- [ ] Structured error envelope + validation helpers — PRD §4 (Error envelope)
+- [ ] `POST /transcripts` — structured body + `{"text": "..."}` shorthand, single-txn insert (transcript + messages + job row) — PRD §4
+- [ ] `Idempotency-Key` handling (same key+hash → 200 existing; same key+different hash → 409) — PRD §4
+- [ ] Bitemporal fields: `occurred_at` (client) vs `ingested_at` (server) — PRD §4
+- [ ] Validation: non-empty messages, unique `seq`, body ≤256KB, message ≤100KB → `422` — PRD §4
+- [ ] `GET /transcripts/:id` (envelope incl. job-derived `status`, `memory_files_written`) — PRD §4
+- [ ] `GET /transcripts/:id/messages?offset=&limit=` (paginated by `seq`) — PRD §4
+- [ ] `POST /transcripts/:id/retry` (failed → pending, attempts cleared, `next_run_at=now()`) — PRD §4
+
+---
+
+## M2 — Memory File Format & Tree Primitives
+**Goal:** pure, unit-testable building blocks that both the worker and read API depend on. No DB/object-store wiring required — good candidate to hand to a sub-agent in isolation.
+**Depends on:** M0 (module layout only).
+
+- [ ] Path/slug validator — categories enum, `^[a-z0-9-]{1,60}$` slugs, depth cap 3, reserved names (`grep`, `_schema.md`) rejected as LLM targets — PRD §7
+- [ ] Front-matter parser + reserializer (`path`, `updated_at`, `source_transcripts`) — code-owned, never touched by the merge LLM — PRD §7, §8 (step 5)
+- [ ] Provenance marker format: parse `^tr_id @date`, strip for default cat/grep view — PRD §7, §5
+- [ ] Fresh-file renderer (code, no LLM, used when target file doesn't exist yet) — PRD §7, §8 (step 5)
+
+---
+
+## M3 — LLM Interface & Stub Provider
+**Goal:** `Extractor`/`Merger` interfaces exist; stub makes the rest of the system testable without an API key.
+**Depends on:** nothing functionally; can start immediately and run parallel to M1/M2.
+
+- [ ] `Extractor` / `Merger` interfaces — PRD §3
+- [ ] `stub` provider — deterministic canned outputs keyed by fixture — PRD §3
+- [ ] `anthropic` provider — real calls, JSON mode, temperature 0 — PRD §3
+- [ ] `openai` provider — same contract — PRD §3
+
+---
+
+## M4 — Extraction & Merge Prompts
+**Goal:** the two LLM call sites implement the exact prompts/policy from the PRD.
+**Depends on:** M3 (interfaces), M2 (front-matter ownership boundary — model sees body only).
+
+- [ ] Extraction prompt (verbatim from §9) + code-side validation (category enum, slug regex, ≤200 char soft / 300 hard cap, ≤50 facts/list) — PRD §9
+- [ ] Merge prompt (verbatim from §9) + policy table semantics (APPEND / MERGE / UPDATE / SKIP, cross-linking, supersede-never-delete) — PRD §9
+
+---
+
+## M5 — Worker Pipeline
+**Goal:** end-to-end background processing — claim → extract → route → apply → complete — with full reliability semantics.
+**Depends on:** M1 (jobs table populated), M2, M3, M4.
+
+- [ ] Job claiming query (`SKIP LOCKED`, stale-lock reap at 10min, `next_run_at` backoff gating) — PRD §8 (step 1)
+- [ ] Extract stage + checkpoint to `jobs.extraction_result` (skip if already set) — PRD §8 (step 2-3)
+- [ ] Route stage (code, no LLM): validate + group facts by target file against current tree listing — PRD §8 (step 4)
+- [ ] Apply stage per file: ledger check (skip if `source_transcripts` already lists this transcript) → fresh-file render / `events/` code-append / merge (LLM #2) → validate → PUT — PRD §8 (step 5)
+- [ ] No-loss invariant validator (every old provenance marker present in new body) — PRD §8, §9
+- [ ] Failure policy: transient → backoff + retry (max 3 attempts) → `failed`; merge-validation-fails-twice → `## Unmerged` + `completed_with_warnings`; empty transcript → cheap completion — PRD §8 (Failure policy)
+
+---
+
+## M6 — Memory Read API
+**Goal:** ls/cat/grep over the tree MinIO holds.
+**Depends on:** M0 (bucket), M2 (stripping/parsing). Can be built/tested against hand-seeded objects without waiting on M5.
+
+- [ ] `GET /memories/{path...}` — directory → ls (non-recursive default, `?recursive=true` if time permits) — PRD §5
+- [ ] `GET /memories/{path...}` — file → cat (provenance/front-matter stripped by default = canonical line-number space; `?provenance=true`, `Accept: application/json`) — PRD §5
+- [ ] `GET /memories/grep?q=&path=&ignore_case=&regex=` — substring default, RE2 regex opt-in, path scoping, 100-match cap + `truncated`, list+download+scan impl — PRD §5
+
+---
+
+## M7 — Testing Pyramid
+**Goal:** the reliability and quality claims in the PRD are actually verified. In practice, write unit tests alongside M2-M5 as you go rather than strictly last — this milestone exists so integration/E2E/evals don't get skipped under time pressure.
+**Depends on:** threaded through M1-M6.
+
+- [ ] Unit: path/slug validators, provenance parse+strip, front-matter reserialize, routing, idempotency-ledger check, merge-output validation, error envelope, relative-date fixtures — PRD §10 (Unit row)
+- [ ] Integration (testcontainers pg+minio): ingest transaction atomicity, idempotency 200/409, `SKIP LOCKED` under concurrent workers, stale-lock reap, backoff scheduling, crash-replay fault injection (object store errors after first file write → retry writes exactly the missing file) — PRD §10 (Integration row)
+- [ ] E2E (docker-compose, stub LLM): ingest 2-3 fixtures → poll status → assert tree via ls/cat/grep, raw-text transcript path, failed-job → retry → success — PRD §10 (E2E row)
+- [ ] Prompt evals (real LLM, `-slow` build tag): 3 extraction fixtures (rich conversation, all-chitchat, adversarial relative-dates) + 3 merge fixtures (APPEND, UPDATE-contradiction, SKIP-duplicate) — PRD §10 (Prompt evals row)
+
+---
+
+## M8 — Docs & Polish
+**Depends on:** everything above.
+
+- [ ] README with one-command run instructions — PRD §11
+- [ ] Verify `docker compose up` is the actual single command end-to-end (fresh checkout, no cached images/volumes)
