@@ -35,20 +35,32 @@ Legend: `[ ]` not started · `[~]` in progress · `[x]` done
 
 Verified end-to-end: `docker compose up --build` from a clean volume state brings up all four services with no manual steps; `GET /healthz` returns `200 {"status":"ok",...}`; `_schema.md` confirmed present in the bucket via `mc cat`; a restart re-runs migrations idempotently (no duplicate-apply, no advisory-lock deadlock); `go run ./cmd/app all` works standalone against compose-exposed ports.
 
+> Follow-up fix (found during M1 verification): `EnsureBucket` had the same class of concurrent-boot race as the migration runner — `api`/`worker` both call `BucketExists`→`MakeBucket` and can both see "doesn't exist," so the loser got `BucketAlreadyOwnedByYou`. Fixed in `internal/objectstore/objectstore.go` by tolerating that error code as success rather than trying to prevent the race.
+
 ---
 
 ## M1 — Transcript API
 **Goal:** clients can POST/GET transcripts against Postgres; jobs enqueue transactionally.
 **Depends on:** M0.
 
-- [ ] Structured error envelope + validation helpers — PRD §4 (Error envelope)
-- [ ] `POST /transcripts` — structured body + `{"text": "..."}` shorthand, single-txn insert (transcript + messages + job row) — PRD §4
-- [ ] `Idempotency-Key` handling (same key+hash → 200 existing; same key+different hash → 409) — PRD §4
-- [ ] Bitemporal fields: `occurred_at` (client) vs `ingested_at` (server) — PRD §4
-- [ ] Validation: non-empty messages, unique `seq`, body ≤256KB, message ≤100KB → `422` — PRD §4
-- [ ] `GET /transcripts/:id` (envelope incl. job-derived `status`, `memory_files_written`) — PRD §4
-- [ ] `GET /transcripts/:id/messages?offset=&limit=` (paginated by `seq`) — PRD §4
-- [ ] `POST /transcripts/:id/retry` (failed → pending, attempts cleared, `next_run_at=now()`) — PRD §4
+- [x] Structured error envelope + validation helpers — PRD §4 (Error envelope)
+- [x] `POST /transcripts` — structured body + `{"text": "..."}` shorthand, single-txn insert (transcript + messages + job row) — PRD §4
+- [x] `Idempotency-Key` handling (same key+hash → 200 existing; same key+different hash → 409) — PRD §4
+- [x] Bitemporal fields: `occurred_at` (client) vs `ingested_at` (server) — PRD §4
+- [x] Validation: non-empty messages, unique `seq`, body ≤256KB, message ≤100KB → `422` — PRD §4
+- [x] `GET /transcripts/:id` (envelope incl. job-derived `status`, `memory_files_written`) — PRD §4
+- [x] `GET /transcripts/:id/messages` — **cursor pagination (`after`/`limit`), not `offset`/`limit`** — see notes below — PRD §4
+- [x] `POST /transcripts/:id/retry` (failed → pending, attempts cleared, `next_run_at=now()`) — PRD §4
+
+> Design notes (resolved with the user during M1 planning — all deliberate departures from the PRD's literal text):
+> - **Job status vocabulary.** PRD §4 prose uses `completed`; the §6 DDL (as originally applied) used `'done'`. Fixed at the source instead of translating in code: edited `0001_init.sql`'s CHECK constraint to `'completed'` (required a local `docker compose down -v` to reapply — no other environment depended on the old value). DB and API status strings are now identical everywhere, so no mapping function exists.
+> - **Pagination.** `GET /transcripts/:id/messages` uses keyset/cursor pagination (`after`=last seq seen, `limit`) instead of the PRD's literal `offset`/`limit` — `OFFSET` forces Postgres to scan-and-discard every skipped row even with an index; `messages`' PK `(transcript_id, seq)` lets `WHERE seq > :cursor ORDER BY seq LIMIT :n` ride that index directly. Response includes `next_cursor`/`has_more`/`total`.
+> - **Idempotency hashing.** `payload_hash` hashes a canonicalized re-serialization of the request body (`internal/transcripts/idempotency.go`), not the raw bytes — otherwise semantically-identical retries with reordered JSON keys would hash differently and spuriously `409` instead of replaying. Go's `encoding/json` sorts map keys alphabetically on marshal, so this is free (no new dependency); verified live that reordered-but-identical bodies replay as `200` while genuinely different bodies still `409`.
+> - **Transcript IDs.** `github.com/oklog/ulid/v2` for time-sortable `tr_<ULID>` IDs, matching the DDL's `-- ULID, "tr_" prefix` comment (new direct dependency).
+> - Package split: `internal/transcripts` (pure validation/hashing + Postgres `Store`, no `net/http`) vs `internal/httpapi` (thin handlers). `internal/httpapi/response.go` introduces the repo's first shared JSON/error-envelope helpers.
+> - Found and fixed a second concurrent-boot race during verification: `EnsureBucket` (M0 code) — see M0 notes above.
+
+Verified end-to-end against a fresh `docker compose up --build` (post volume-wipe): create (structured + `text` shorthand), get (with/without `include_messages`), cursor pagination (mid-list and end-of-list), idempotency replay/conflict (including the reordered-JSON-keys case), all `422` validation paths, `404`, and the full retry lifecycle (`failed`→`pending`→`409` on a second retry, `404` on a nonexistent transcript). Unit tests: `internal/transcripts/{idempotency,request}_test.go`, `internal/httpapi/pagination_test.go` — all passing (`go test ./...`).
 
 ---
 

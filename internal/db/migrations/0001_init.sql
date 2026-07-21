@@ -1,4 +1,7 @@
--- Initial schema. Verbatim from docs/memory-wiki-prd.md §6.
+-- Initial schema, from docs/memory-wiki-prd.md §6, with one deliberate
+-- deviation: the jobs.status CHECK constraint uses 'completed' instead of
+-- the PRD's literal 'done', to match the API-facing status vocabulary in
+-- PRD §4 exactly (no DB-value-to-API-value translation needed anywhere).
 
 CREATE TABLE transcripts (
     id               TEXT PRIMARY KEY,            -- ULID, "tr_" prefix
@@ -24,7 +27,7 @@ CREATE TABLE jobs (
     id                 BIGSERIAL PRIMARY KEY,
     transcript_id      TEXT NOT NULL UNIQUE REFERENCES transcripts(id),
     status             TEXT NOT NULL DEFAULT 'pending'
-                       CHECK (status IN ('pending','processing','done',
+                       CHECK (status IN ('pending','processing','completed',
                                          'completed_with_warnings','failed')),
     attempts           INT NOT NULL DEFAULT 0,
     max_attempts       INT NOT NULL DEFAULT 3,

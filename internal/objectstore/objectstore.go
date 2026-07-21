@@ -36,6 +36,13 @@ func Connect(cfg Config) (*minio.Client, error) {
 	return client, nil
 }
 
+// EnsureBucket creates bucket if it doesn't exist. api and worker boot
+// concurrently in docker-compose and both call this, so the BucketExists
+// check above is only an optimization, not a race guard: if both see
+// "doesn't exist" and both call MakeBucket, the loser gets a
+// BucketAlreadyOwnedByYou error, which is tolerated here as success —
+// the same pattern used for the migration advisory lock and the
+// idempotency-key unique-violation race.
 func EnsureBucket(ctx context.Context, client *minio.Client, bucket string) error {
 	exists, err := client.BucketExists(ctx, bucket)
 	if err != nil {
@@ -45,6 +52,10 @@ func EnsureBucket(ctx context.Context, client *minio.Client, bucket string) erro
 		return nil
 	}
 	if err := client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{}); err != nil {
+		code := minio.ToErrorResponse(err).Code
+		if code == "BucketAlreadyOwnedByYou" || code == "BucketAlreadyExists" {
+			return nil
+		}
 		return fmt.Errorf("create bucket %s: %w", bucket, err)
 	}
 	return nil

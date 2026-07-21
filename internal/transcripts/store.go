@@ -1,0 +1,245 @@
+package transcripts
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/oklog/ulid/v2"
+)
+
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool}
+}
+
+// Create inserts a transcript, its messages, and its job row in one
+// transaction, honoring Idempotency-Key semantics (PRD §4) when
+// in.IdempotencyKey is set.
+func (s *Store) Create(ctx context.Context, in CreateInput) (CreateResult, error) {
+	if in.IdempotencyKey != nil {
+		existing, status, err := s.findByIdempotencyKey(ctx, *in.IdempotencyKey)
+		switch {
+		case err == nil && existing.PayloadHash == in.PayloadHash:
+			return CreateResult{Transcript: existing, JobStatus: status, Existed: true}, nil
+		case err == nil:
+			return CreateResult{}, ErrIdempotencyConflict
+		case !errors.Is(err, ErrNotFound):
+			return CreateResult{}, err
+		}
+		// ErrNotFound: no existing transcript for this key, fall through to insert.
+	}
+
+	id := "tr_" + ulid.Make().String()
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return CreateResult{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) // no-op once Commit has succeeded
+
+	var t Transcript
+	err = tx.QueryRow(ctx, `
+		INSERT INTO transcripts (id, conversation_id, occurred_at, metadata, idempotency_key, payload_hash, message_count)
+		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+		RETURNING id, conversation_id, occurred_at, ingested_at, metadata, payload_hash, message_count
+	`, id, in.ConversationID, in.OccurredAt, []byte(in.Metadata), in.IdempotencyKey, in.PayloadHash, len(in.Messages),
+	).Scan(&t.ID, &t.ConversationID, &t.OccurredAt, &t.IngestedAt, &t.Metadata, &t.PayloadHash, &t.MessageCount)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if in.IdempotencyKey != nil && errors.As(err, &pgErr) &&
+			pgErr.Code == "23505" && pgErr.ConstraintName == "transcripts_idempotency_key_key" {
+			// Lost a race against a concurrent request with the same key;
+			// the pre-check above was only an optimization, so resolve it
+			// exactly as that path does.
+			existing, status, ferr := s.findByIdempotencyKey(ctx, *in.IdempotencyKey)
+			if ferr != nil {
+				return CreateResult{}, ferr
+			}
+			if existing.PayloadHash == in.PayloadHash {
+				return CreateResult{Transcript: existing, JobStatus: status, Existed: true}, nil
+			}
+			return CreateResult{}, ErrIdempotencyConflict
+		}
+		return CreateResult{}, fmt.Errorf("insert transcript: %w", err)
+	}
+
+	batch := &pgx.Batch{}
+	for _, m := range in.Messages {
+		batch.Queue(`
+			INSERT INTO messages (transcript_id, seq, role, content, occurred_at)
+			VALUES ($1, $2, $3, $4, $5)
+		`, id, m.Seq, m.Role, m.Content, m.OccurredAt)
+	}
+	br := tx.SendBatch(ctx, batch)
+	for range in.Messages {
+		if _, err := br.Exec(); err != nil {
+			br.Close()
+			return CreateResult{}, fmt.Errorf("insert message: %w", err)
+		}
+	}
+	if err := br.Close(); err != nil {
+		return CreateResult{}, fmt.Errorf("close message batch: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO jobs (transcript_id) VALUES ($1)`, id); err != nil {
+		return CreateResult{}, fmt.Errorf("insert job: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return CreateResult{}, fmt.Errorf("commit: %w", err)
+	}
+
+	return CreateResult{Transcript: t, JobStatus: "pending"}, nil
+}
+
+func (s *Store) findByIdempotencyKey(ctx context.Context, key string) (Transcript, string, error) {
+	var t Transcript
+	var status string
+	err := s.pool.QueryRow(ctx, `
+		SELECT t.id, t.conversation_id, t.occurred_at, t.ingested_at, t.metadata, t.payload_hash, t.message_count, j.status
+		FROM transcripts t JOIN jobs j ON j.transcript_id = t.id
+		WHERE t.idempotency_key = $1
+	`, key).Scan(&t.ID, &t.ConversationID, &t.OccurredAt, &t.IngestedAt, &t.Metadata, &t.PayloadHash, &t.MessageCount, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Transcript{}, "", ErrNotFound
+	}
+	if err != nil {
+		return Transcript{}, "", fmt.Errorf("find by idempotency key: %w", err)
+	}
+	return t, status, nil
+}
+
+func (s *Store) Get(ctx context.Context, id string) (TranscriptDetail, error) {
+	var d TranscriptDetail
+	err := s.pool.QueryRow(ctx, `
+		SELECT t.id, t.conversation_id, t.occurred_at, t.ingested_at, t.metadata, t.payload_hash, t.message_count,
+		       j.status, j.files_written
+		FROM transcripts t JOIN jobs j ON j.transcript_id = t.id
+		WHERE t.id = $1
+	`, id).Scan(&d.ID, &d.ConversationID, &d.OccurredAt, &d.IngestedAt, &d.Metadata, &d.PayloadHash, &d.MessageCount,
+		&d.JobStatus, &d.MemoryFilesWritten)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TranscriptDetail{}, ErrNotFound
+	}
+	if err != nil {
+		return TranscriptDetail{}, fmt.Errorf("get transcript: %w", err)
+	}
+	return d, nil
+}
+
+// ListMessages returns one page of a transcript's messages using keyset
+// (cursor) pagination on seq: WHERE seq > after ORDER BY seq LIMIT limit.
+// This rides the messages primary key (transcript_id, seq) directly with
+// no scanned-and-discarded rows, unlike OFFSET pagination. after == nil
+// means "from the start". hasMore is derived by fetching one extra row.
+func (s *Store) ListMessages(ctx context.Context, id string, after *int, limit int) ([]Message, int, bool, error) {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transcripts WHERE id=$1)`, id).Scan(&exists); err != nil {
+		return nil, 0, false, fmt.Errorf("check transcript exists: %w", err)
+	}
+	if !exists {
+		return nil, 0, false, ErrNotFound
+	}
+
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE transcript_id=$1`, id).Scan(&total); err != nil {
+		return nil, 0, false, fmt.Errorf("count messages: %w", err)
+	}
+
+	var rows pgx.Rows
+	var err error
+	if after == nil {
+		rows, err = s.pool.Query(ctx, `
+			SELECT seq, role, content, occurred_at FROM messages
+			WHERE transcript_id = $1 ORDER BY seq LIMIT $2
+		`, id, limit+1)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT seq, role, content, occurred_at FROM messages
+			WHERE transcript_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
+		`, id, *after, limit+1)
+	}
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("list messages: %w", err)
+	}
+	defer rows.Close()
+
+	messages, err := scanMessages(rows)
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	hasMore := len(messages) > limit
+	if hasMore {
+		messages = messages[:limit]
+	}
+	return messages, total, hasMore, nil
+}
+
+// AllMessages returns every message for a transcript, unpaginated. It's
+// used only by GET /transcripts/:id?include_messages=true, called right
+// after a successful Get, so it doesn't re-check transcript existence.
+func (s *Store) AllMessages(ctx context.Context, id string) ([]Message, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT seq, role, content, occurred_at FROM messages
+		WHERE transcript_id = $1 ORDER BY seq
+	`, id)
+	if err != nil {
+		return nil, fmt.Errorf("list all messages: %w", err)
+	}
+	defer rows.Close()
+
+	return scanMessages(rows)
+}
+
+func scanMessages(rows pgx.Rows) ([]Message, error) {
+	var messages []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.Seq, &m.Role, &m.Content, &m.OccurredAt); err != nil {
+			return nil, fmt.Errorf("scan message: %w", err)
+		}
+		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate messages: %w", err)
+	}
+	return messages, nil
+}
+
+// Retry resets a failed job back to pending. The UPDATE's WHERE clause is
+// itself the source of truth for the state transition (no separate
+// check-then-act race); a follow-up SELECT only runs to pick the right
+// error when it affected zero rows.
+func (s *Store) Retry(ctx context.Context, id string) error {
+	ct, err := s.pool.Exec(ctx, `
+		UPDATE jobs SET status = 'pending', attempts = 0, next_run_at = now(),
+		                last_error = NULL, locked_at = NULL, updated_at = now()
+		WHERE transcript_id = $1 AND status = 'failed'
+	`, id)
+	if err != nil {
+		return fmt.Errorf("retry job: %w", err)
+	}
+	if ct.RowsAffected() == 1 {
+		return nil
+	}
+
+	// Job rows are always created 1:1 with a transcript inside Create, so
+	// "no job row" and "no transcript" are equivalent here.
+	var status string
+	err = s.pool.QueryRow(ctx, `SELECT status FROM jobs WHERE transcript_id = $1`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check job status: %w", err)
+	}
+	return ErrJobNotFailed
+}
