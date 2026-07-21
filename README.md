@@ -78,6 +78,16 @@ All configuration is via environment variables (see `.env.example` and
 | `HTTP_ADDR` | no | `:8080` | API server listen address |
 | `LOG_LEVEL` | no | `info` | `debug` \| `info` \| `warn` \| `error` |
 
+## Running tests
+
+```
+go test ./...          # run all tests
+go test ./... -v       # verbose, per-test output
+go test ./internal/transcripts/...   # a single package
+```
+
+All current tests are unit tests — pure functions with no DB/MinIO required (request validation, idempotency hashing, pagination parsing), living alongside the code they test as `*_test.go`. Integration tests (testcontainers-backed, against real Postgres/MinIO) and end-to-end tests are tracked as M7 in `TASKS.md` and don't exist yet.
+
 ## Development
 
 ```
