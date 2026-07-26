@@ -10,6 +10,7 @@ type healthStatus struct {
 	Checks map[string]string `json:"checks"`
 }
 
+// TODO: Use writeJSON helper
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	checks := map[string]string{}
