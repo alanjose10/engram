@@ -1,0 +1,76 @@
+package llm
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+// Stub is a deterministic, keyless Provider. It powers the test pyramid
+// and lets a reviewer run the whole pipeline with `LLM_PROVIDER=stub` and
+// no API key (PRD §3).
+//
+// Lookup order for extraction: an exact fixture registered for the
+// transcript ID, else a deterministic default derived from the user
+// messages. The default exists so an unseeded end-to-end run still
+// produces a real memory tree rather than an empty one — it is not
+// pretending to be extraction quality, just deterministic plumbing.
+type Stub struct {
+	// Fixtures maps transcript ID to the facts Extract should return.
+	Fixtures map[string][]Fact
+}
+
+func NewStub() *Stub {
+	return &Stub{Fixtures: map[string][]Fact{}}
+}
+
+// Register pins a canned extraction result to a transcript ID.
+func (s *Stub) Register(transcriptID string, facts []Fact) {
+	if s.Fixtures == nil {
+		s.Fixtures = map[string][]Fact{}
+	}
+	s.Fixtures[transcriptID] = facts
+}
+
+func (s *Stub) Extract(ctx context.Context, t Transcript, listing TreeListing) ([]Fact, error) {
+	if facts, ok := s.Fixtures[t.ID]; ok {
+		return facts, nil
+	}
+
+	var facts []Fact
+	for _, m := range t.Messages {
+		// Only user turns: the assistant's own suggestions are explicitly
+		// out of scope for extraction (PRD §9).
+		if m.Role == "assistant" {
+			continue
+		}
+		text := strings.TrimSpace(m.Content)
+		if text == "" {
+			continue
+		}
+		if len(text) > 200 {
+			text = text[:200]
+		}
+		facts = append(facts, Fact{
+			Fact:       text,
+			Category:   "knowledge",
+			Slug:       "stub-notes",
+			OccurredAt: t.OccurredAt,
+		})
+	}
+	return facts, nil
+}
+
+// Merge appends the new facts to the existing body, mirroring the APPEND
+// row of the merge policy table (PRD §9). It deliberately implements only
+// that row — MERGE/UPDATE/SKIP need real judgment, and having the stub
+// fake them would make merge-behavior tests meaningless.
+func (s *Stub) Merge(ctx context.Context, body FileBody, facts []Fact, listing TreeListing) (FileBody, error) {
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(string(body), "\n"))
+	for _, f := range facts {
+		fmt.Fprintf(&b, "\n- %s", f.Fact)
+	}
+	b.WriteString("\n")
+	return FileBody(b.String()), nil
+}

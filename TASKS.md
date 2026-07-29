@@ -75,10 +75,14 @@ Verified via `go test ./internal/memtree/...` (no docker compose needed — pure
 **Goal:** `Extractor`/`Merger` interfaces exist; stub makes the rest of the system testable without an API key.
 **Depends on:** nothing functionally; can start immediately and run parallel to M1/M2.
 
-- [ ] `Extractor` / `Merger` interfaces — PRD §3
-- [ ] `stub` provider — deterministic canned outputs keyed by fixture — PRD §3
-- [ ] `anthropic` provider — real calls, JSON mode, temperature 0 — PRD §3
-- [ ] `openai` provider — same contract — PRD §3
+- [x] `Extractor` / `Merger` interfaces — PRD §3
+- [x] `stub` provider — deterministic, fixture-keyed with a deterministic default — PRD §3
+- [x] `anthropic` provider — real calls, structured output (**not** temperature 0 — see `DECISIONS.md`) — PRD §3
+- [~] `openai` provider — deferred with a TODO in `provider.go` (same contract, mechanical to add) — PRD §3
+
+> Key decisions from this milestone (temperature removed from current Claude models, structured outputs instead, stub design, deferred OpenAI provider) are in `DECISIONS.md`.
+
+Verified: `go test ./internal/llm/...` green; live boot confirms `llm provider ready provider=stub model=claude-opus-4-8`, and both misconfigurations (`anthropic` without a key, unknown provider) abort startup with a clear error rather than failing later mid-job. Prompts are placeholders pending M4; the compose host port is now `API_PORT`-overridable.
 
 ---
 

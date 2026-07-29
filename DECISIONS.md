@@ -167,6 +167,49 @@ reverted while implementing the `HashPayload` fix.
 
 ---
 
+## M3 — LLM Interface & Stub Provider
+
+- **The PRD's "temperature 0" is no longer implementable — structured
+  outputs replace it.** PRD §3 specifies "JSON mode / structured output;
+  temperature 0". On current Claude models (Opus 4.8, Sonnet 5, Fable 5),
+  `temperature`, `top_p`, and `top_k` have been **removed from the API and
+  return a 400** — so the requested setting would break every call rather
+  than making it deterministic. The provider therefore sets no sampling
+  parameters at all, and gets output stability from (a) a constrained JSON
+  schema on extraction via `output_config.format`, which guarantees a
+  parseable, enum-validated shape, and (b) explicit prompt constraints.
+  This is the current recommended approach and is arguably a stronger
+  guarantee than temperature 0 ever gave, but it is a real deviation from
+  the PRD text and is called out in `internal/llm/anthropic.go`.
+- **Model default is `claude-opus-4-8`, overridable via `LLM_MODEL`.** The
+  PRD names providers but not a model.
+- **Stub design: fixture-keyed with a deterministic fallback.** An exact
+  fixture registered for a transcript ID wins; otherwise the stub emits one
+  `knowledge` fact per user turn (skipping assistant turns, per the §9 rule
+  that the assistant's own suggestions aren't extractable). The fallback
+  exists so a reviewer with no API key gets a real populated memory tree
+  from an unseeded end-to-end run rather than an empty one. `Merge`
+  deliberately implements **only** the APPEND row of the §9 policy table —
+  faking MERGE/UPDATE/SKIP would make merge-behavior tests meaningless,
+  since they'd be asserting against the fake rather than the policy.
+- **`llm.Fact` and `memtree.Fact` are separate types on purpose.** The
+  former carries the LLM's *proposed* routing (category + slug, unvalidated);
+  the latter carries a resolved destination and provenance. The M5 router is
+  the boundary that validates one into the other — collapsing them would
+  erase the distinction between "the model suggested this" and "this passed
+  validation".
+- **Provider constructed during bootstrap, not lazily at first use.** A bad
+  `LLM_PROVIDER` or a missing key now aborts startup with a clear error
+  instead of surfacing as a failed job much later. Verified live for both
+  misconfigurations.
+- **OpenAI provider deferred** (take-home scope, per `CLAUDE.md`): it
+  satisfies the same two-method interface, so building it is mechanical
+  rather than instructive. `provider.go` returns an explicit
+  not-implemented error with a TODO rather than silently falling back, so
+  the deferral is visible at runtime instead of surprising.
+
+---
+
 ## Cross-cutting
 
 - **Race-recovery code that matches a Postgres error should match a named

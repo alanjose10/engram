@@ -7,6 +7,8 @@ package config
 import (
 	"fmt"
 	"os"
+
+	"engram/internal/llm"
 )
 
 type Config struct {
@@ -20,6 +22,10 @@ type Config struct {
 	S3AccessKey string
 	S3SecretKey string
 	S3UseSSL    bool
+
+	LLMProvider string
+	LLMAPIKey   string
+	LLMModel    string
 }
 
 func Load() (Config, error) {
@@ -32,6 +38,11 @@ func Load() (Config, error) {
 		S3AccessKey: os.Getenv("S3_ACCESS_KEY"),
 		S3SecretKey: os.Getenv("S3_SECRET_KEY"),
 		S3UseSSL:    getEnv("S3_USE_SSL", "false") == "true",
+		// Defaults to the stub so a reviewer can run the whole pipeline
+		// without an API key (PRD §3).
+		LLMProvider: getEnv("LLM_PROVIDER", "stub"),
+		LLMAPIKey:   os.Getenv("LLM_API_KEY"),
+		LLMModel:    getEnv("LLM_MODEL", llm.DefaultModel),
 	}
 
 	var missing []string

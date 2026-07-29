@@ -16,6 +16,7 @@ import (
 	"engram/internal/config"
 	"engram/internal/db"
 	"engram/internal/httpapi"
+	"engram/internal/llm"
 	"engram/internal/logging"
 	"engram/internal/objectstore"
 
@@ -100,6 +101,19 @@ func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (*pg
 		return nil, nil, fmt.Errorf("write schema doc: %w", err)
 	}
 	logger.Info("object store ready", "bucket", cfg.S3Bucket)
+
+	// Construct the LLM provider during bootstrap so a bad LLM_PROVIDER or
+	// a missing key fails at startup rather than on the first job (M5 will
+	// take this as a dependency; nothing consumes it yet).
+	if _, err := llm.New(llm.Config{
+		Provider: cfg.LLMProvider,
+		APIKey:   cfg.LLMAPIKey,
+		Model:    cfg.LLMModel,
+	}); err != nil {
+		pool.Close()
+		return nil, nil, fmt.Errorf("configure llm provider: %w", err)
+	}
+	logger.Info("llm provider ready", "provider", cfg.LLMProvider, "model", cfg.LLMModel)
 
 	return pool, store, nil
 }
