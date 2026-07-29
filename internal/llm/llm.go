@@ -42,10 +42,16 @@ type TreeListing []string
 // this type carries the routing proposal, that one carries the resolved
 // destination.
 type Fact struct {
-	Fact       string    `json:"fact"`
-	Category   string    `json:"category"`
-	Slug       string    `json:"slug"`
-	OccurredAt time.Time `json:"occurred_at"`
+	Fact     string `json:"fact"`
+	Category string `json:"category"`
+	Slug     string `json:"slug"`
+
+	// TranscriptID and OccurredAt are code-owned provenance, stamped from
+	// the transcript after extraction rather than taken from the model —
+	// the model has no reliable knowledge of either, and both are
+	// load-bearing for the merge policy and the per-file ledger (PRD §8).
+	TranscriptID string    `json:"transcript_id"`
+	OccurredAt   time.Time `json:"occurred_at"`
 }
 
 // FileBody is a memory file's markdown body — no front-matter. The merge

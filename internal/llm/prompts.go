@@ -1,19 +1,174 @@
 package llm
 
-// Prompt text lives here so the provider plumbing (auth, structured
-// output, error handling) stays separate from prompt quality.
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// The two prompts below are reproduced verbatim from PRD §9, with the
+// {placeholder} interpolation points the PRD itself defines. Keeping them
+// word-for-word matters: §10 evals score extraction recall/precision and
+// merge edit quality against these exact instructions, so an "improvement"
+// here invalidates the fixtures rather than beating them.
 //
-// TODO(M4): replace both constants with the verbatim prompts from PRD §9,
-// including the full EXTRACT / DO NOT EXTRACT / WRITING RULES / CATEGORIES
-// sections and the merge policy table (APPEND / MERGE / UPDATE / SKIP).
-// The placeholders below are deliberately minimal — enough to exercise the
-// API path end to end, not enough to judge extraction quality against.
+// TODO: prompt caching. The natural split is a cached static instruction
+// prefix + a volatile data suffix, but the extraction prompt interpolates
+// {occurred_at} inside the WRITING RULES block — mid-prefix — which
+// defeats a naive prefix cache. Restructuring to move that interpolation
+// after the instructions would enable caching, but changes the prompt, so
+// it needs an eval run to confirm it doesn't move quality first.
 
-const extractSystemPrompt = `You extract durable memories from a conversation transcript.
-Extract a fact only if it would plausibly still matter in a future conversation.
-Each fact must be one standalone, searchable sentence in the third person.
-Choose exactly one category per fact: profile, preferences, people, projects, knowledge, events.`
+const extractionPromptTemplate = `You extract durable memories from a conversation transcript. Your output
+becomes lines in a personal memory wiki that will be searched and read
+weeks or months later.
 
-const mergeSystemPrompt = `You maintain a memory file. Rewrite its complete body, incorporating the
-new facts. Keep one fact per line, each understandable out of context.
-Do not remove unrelated lines. Do not invent facts. Return only the body — no front-matter.`
+THE BAR: extract a fact only if it would plausibly still matter in a
+future conversation. Ask: "would a helpful assistant want to know this
+next month?"
+
+EXTRACT:
+- Stable identity facts (name, location, job, family, possessions)
+- Preferences (communication style, tastes, tools, routines)
+- People and pets that recur in the person's life, and their attributes
+- Ongoing projects/threads and any change in their state
+- Decisions made, and the stated reason
+- Significant dated events, past or planned
+- Stated opinions, beliefs, and areas of knowledge
+
+DO NOT EXTRACT:
+- Greetings, chitchat, meta-conversation ("can you repeat that")
+- One-off logistics with no future relevance ("running 5 minutes late")
+- The assistant's suggestions or statements — unless the user explicitly
+  adopted one (then extract it as the user's decision)
+- Speculation the user did not commit to ("maybe I should learn Rust")
+- Anything already implied by a stronger extracted fact
+
+WRITING RULES (each fact becomes one standalone searchable line):
+- Third person, no pronouns without antecedents in the same fact
+- One atomic fact per entry; split compound statements
+- Resolve relative dates to absolute using the conversation date
+  ({occurred_at}): "next month" → "August 2026"
+- Under 200 characters; plain prose, no markdown
+
+CATEGORIES (choose exactly one per fact):
+- profile: stable identity of the person themselves (single fixed file;
+  slug is ignored)
+- preferences: how they like things done
+- people: someone/something in their life (slug = that entity)
+- projects: an ongoing thread with evolving state (slug = the thread)
+- knowledge: domain facts, opinions, decisions not tied to a project
+- events: a dated occurrence (slug = yyyy-mm-topic)
+
+EXISTING MEMORY FILES (reuse these exact slugs when the fact belongs to
+an entity that already has a file; create a new slug only if none fits):
+{tree_listing}
+
+CONVERSATION (occurred {occurred_at}):
+{transcript}
+
+Return JSON: {"facts": [{"fact","category","slug","occurred_at"}]}
+If nothing meets the bar, return {"facts": []}.`
+
+const mergePromptTemplate = `You maintain a memory file. Below is its current body, and new facts
+extracted from a recent conversation. Rewrite the complete body,
+incorporating the new facts according to these rules:
+
+| Situation | Action |
+|---|---|
+| New fact with no counterpart in the file | APPEND as a new line in the right section |
+| New fact refines/extends an existing line | MERGE: rewrite that line richer; keep both provenance markers |
+| New fact contradicts an existing line | UPDATE: the fact with the newer occurred_at (@date) wins. Fold the losing value into the winning line as "(previously ...)" or move it to a "## History" section. NEVER silently delete it. |
+| New fact duplicates an existing line exactly | SKIP: add nothing, but append the new transcript id to that line's provenance |
+
+Constraints:
+- One fact per line; each line must be understandable out of context.
+- Every line keeps its provenance markers (^transcript_id @occurred_at).
+- When a fact mentions an entity that has its own file in the listing
+  below, add a cross-link: "(see people/willow.md)".
+- Do not remove or reorder unrelated lines.
+- Do not invent facts not present in the input.
+
+EXISTING MEMORY FILES (for cross-links only):
+{tree_listing}
+
+CURRENT FILE BODY:
+{file_body}
+
+NEW FACTS (from transcript {id}, occurred {date}):
+{facts_json}
+
+Return only the complete rewritten file body. No front-matter.`
+
+const promptDateFormat = "2006-01-02"
+
+func buildExtractionPrompt(t Transcript, listing TreeListing) string {
+	return strings.NewReplacer(
+		"{occurred_at}", t.OccurredAt.Format(promptDateFormat),
+		"{tree_listing}", formatListing(listing),
+		"{transcript}", formatTranscript(t),
+	).Replace(extractionPromptTemplate)
+}
+
+// buildMergePrompt renders the merge prompt. All facts in one merge call
+// come from a single transcript (the pipeline processes one transcript per
+// job and groups its facts by target file), so the {id} and {date} the
+// prompt needs are taken from the batch.
+func buildMergePrompt(body FileBody, facts []Fact, listing TreeListing) string {
+	var transcriptID string
+	var occurredAt string
+	if len(facts) > 0 {
+		transcriptID = facts[0].TranscriptID
+		occurredAt = facts[0].OccurredAt.Format(promptDateFormat)
+	}
+
+	return strings.NewReplacer(
+		"{tree_listing}", formatListing(listing),
+		"{file_body}", string(body),
+		"{id}", transcriptID,
+		"{date}", occurredAt,
+		"{facts_json}", formatFactsJSON(facts),
+	).Replace(mergePromptTemplate)
+}
+
+func formatListing(listing TreeListing) string {
+	if len(listing) == 0 {
+		return "(the tree is empty)"
+	}
+	return strings.Join(listing, "\n")
+}
+
+func formatTranscript(t Transcript) string {
+	var b strings.Builder
+	for _, m := range t.Messages {
+		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// formatFactsJSON renders facts in the same shape extraction returned them
+// (§9), so the merge model sees the fact list in a familiar structure.
+func formatFactsJSON(facts []Fact) string {
+	type wireFact struct {
+		Fact       string `json:"fact"`
+		Category   string `json:"category"`
+		Slug       string `json:"slug"`
+		OccurredAt string `json:"occurred_at"`
+	}
+	wire := make([]wireFact, 0, len(facts))
+	for _, f := range facts {
+		wire = append(wire, wireFact{
+			Fact:       f.Fact,
+			Category:   f.Category,
+			Slug:       f.Slug,
+			OccurredAt: f.OccurredAt.Format(promptDateFormat),
+		})
+	}
+
+	encoded, err := json.MarshalIndent(wire, "", "  ")
+	if err != nil {
+		// Unreachable: every field is a plain string.
+		return "[]"
+	}
+	return string(encoded)
+}

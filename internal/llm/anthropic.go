@@ -71,14 +71,11 @@ var extractionSchema = map[string]any{
 }
 
 func (a *Anthropic) Extract(ctx context.Context, t Transcript, listing TreeListing) ([]Fact, error) {
-	prompt := buildExtractPrompt(t, listing)
+	prompt := buildExtractionPrompt(t, listing)
 
 	resp, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
 		Model:     a.model,
 		MaxTokens: extractMaxTokens,
-		System: []anthropic.TextBlockParam{{
-			Text: extractSystemPrompt,
-		}},
 		OutputConfig: anthropic.OutputConfigParam{
 			Format: anthropic.JSONOutputFormatParam{Schema: extractionSchema},
 		},
@@ -113,10 +110,11 @@ func (a *Anthropic) Extract(ctx context.Context, t Transcript, listing TreeListi
 		// (PRD §9) — the referenced event's timing lives in the fact text,
 		// so the model's value is not trusted here.
 		facts = append(facts, Fact{
-			Fact:       f.Fact,
-			Category:   f.Category,
-			Slug:       f.Slug,
-			OccurredAt: t.OccurredAt,
+			Fact:         f.Fact,
+			Category:     f.Category,
+			Slug:         f.Slug,
+			TranscriptID: t.ID,
+			OccurredAt:   t.OccurredAt,
 		})
 	}
 	return facts, nil
@@ -128,9 +126,6 @@ func (a *Anthropic) Merge(ctx context.Context, body FileBody, facts []Fact, list
 	resp, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
 		Model:     a.model,
 		MaxTokens: mergeMaxTokens,
-		System: []anthropic.TextBlockParam{{
-			Text: mergeSystemPrompt,
-		}},
 		Messages: []anthropic.MessageParam{
 			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},
@@ -156,33 +151,4 @@ func responseText(resp *anthropic.Message) string {
 	return b.String()
 }
 
-func buildExtractPrompt(t Transcript, listing TreeListing) string {
-	var b strings.Builder
-	b.WriteString("EXISTING MEMORY FILES (reuse these exact slugs when a fact belongs to an\nentity that already has a file; create a new slug only if none fits):\n")
-	b.WriteString(formatListing(listing))
-	fmt.Fprintf(&b, "\n\nCONVERSATION (occurred %s):\n", t.OccurredAt.Format("2006-01-02"))
-	for _, m := range t.Messages {
-		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
-	}
-	return b.String()
-}
-
-func buildMergePrompt(body FileBody, facts []Fact, listing TreeListing) string {
-	var b strings.Builder
-	b.WriteString("EXISTING MEMORY FILES (for cross-links only):\n")
-	b.WriteString(formatListing(listing))
-	b.WriteString("\n\nCURRENT FILE BODY:\n")
-	b.WriteString(string(body))
-	b.WriteString("\n\nNEW FACTS:\n")
-	for _, f := range facts {
-		fmt.Fprintf(&b, "- %s (%s)\n", f.Fact, f.OccurredAt.Format("2006-01-02"))
-	}
-	return b.String()
-}
-
-func formatListing(listing TreeListing) string {
-	if len(listing) == 0 {
-		return "(the tree is empty)"
-	}
-	return strings.Join(listing, "\n")
-}
+// Prompt construction lives in prompts.go.

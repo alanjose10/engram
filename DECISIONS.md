@@ -210,6 +210,56 @@ reverted while implementing the `HashPayload` fix.
 
 ---
 
+## M4 — Extraction & Merge Prompts
+
+- **Prompts are reproduced verbatim from PRD §9 and treated as a
+  versioned artifact, not as code to be improved.** §10's evals score
+  extraction recall/precision and merge edit quality *against these exact
+  instructions*, so silently rewording them invalidates the fixtures rather
+  than beating them. The prompt-builder tests assert that every
+  `{placeholder}` is interpolated — a surviving `{tree_listing}` token
+  would otherwise ship the literal string to the model and degrade quality
+  invisibly, which is exactly the class of bug that's hard to notice in
+  output review.
+- **Prompt caching deliberately deferred, with the reason recorded.** The
+  obvious optimization is a cached static instruction prefix plus a
+  volatile data suffix. It doesn't work as-is: the extraction prompt
+  interpolates `{occurred_at}` *inside* the WRITING RULES block, mid-prefix,
+  which defeats a prefix cache. Restructuring to move that interpolation
+  after the instructions would enable caching but changes the prompt — so
+  it needs an eval run to confirm quality doesn't move first. Noted as a
+  TODO in `prompts.go` rather than done blind.
+- **`llm.Fact` carries code-owned `TranscriptID` + `OccurredAt`, stamped
+  after extraction.** The §9 response schema deliberately doesn't include
+  provenance, and the model has no reliable knowledge of either value — but
+  both are load-bearing (the merge policy's UPDATE row compares
+  `occurred_at`, and the per-file ledger keys on transcript ID). Stamping
+  them from the transcript in the provider keeps the model out of a
+  correctness-critical field. This also let the merge prompt's `{id}` /
+  `{date}` come from the fact batch, preserving the PRD's `Merge(ctx,
+  FileBody, []Fact, TreeListing)` signature instead of widening it.
+  Precondition, documented at the call site: all facts in one merge call
+  come from a single transcript (true by construction — one job per
+  transcript, grouped by target file).
+- **Validation warns, never silently drops.** `ValidateFacts` returns
+  `(kept, warnings)`; every rejected fact produces a `Warning` carrying the
+  fact text and a specific reason, destined for `jobs.warnings` (§8). A
+  silent filter here would make bad prompt output look like a quiet model,
+  which is the hardest failure mode to debug.
+- **The 200/300-char gap is tolerance, not a second limit.** Facts between
+  the prompt's stated 200-char target and the 300-char hard rejection are
+  kept *without* a warning — warning on them would train the reader to
+  ignore warnings for a case the PRD explicitly calls acceptable.
+- **Category/slug validation duplicates memtree's rules on purpose.** This
+  layer validates what the *model proposed*, before any path exists;
+  `memtree.ValidatePath` validates the resulting path on the write path.
+  Same regex, different question — collapsing them would mean either
+  validating a path that hasn't been constructed yet, or letting an invalid
+  category reach path construction. `events`-specific slug shape
+  (`yyyy-mm-topic`) is checked only at path construction, where it belongs.
+
+---
+
 ## Cross-cutting
 
 - **Race-recovery code that matches a Postgres error should match a named

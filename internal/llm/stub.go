@@ -52,10 +52,11 @@ func (s *Stub) Extract(ctx context.Context, t Transcript, listing TreeListing) (
 			text = text[:200]
 		}
 		facts = append(facts, Fact{
-			Fact:       text,
-			Category:   "knowledge",
-			Slug:       "stub-notes",
-			OccurredAt: t.OccurredAt,
+			Fact:         text,
+			Category:     "knowledge",
+			Slug:         "stub-notes",
+			TranscriptID: t.ID,
+			OccurredAt:   t.OccurredAt,
 		})
 	}
 	return facts, nil

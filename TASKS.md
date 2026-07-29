@@ -90,8 +90,12 @@ Verified: `go test ./internal/llm/...` green; live boot confirms `llm provider r
 **Goal:** the two LLM call sites implement the exact prompts/policy from the PRD.
 **Depends on:** M3 (interfaces), M2 (front-matter ownership boundary — model sees body only).
 
-- [ ] Extraction prompt (verbatim from §9) + code-side validation (category enum, slug regex, ≤200 char soft / 300 hard cap, ≤50 facts/list) — PRD §9
-- [ ] Merge prompt (verbatim from §9) + policy table semantics (APPEND / MERGE / UPDATE / SKIP, cross-linking, supersede-never-delete) — PRD §9
+- [x] Extraction prompt (verbatim from §9) + code-side validation (category enum, slug regex, ≤200 char soft / 300 hard cap, ≤50 facts/list) — PRD §9
+- [x] Merge prompt (verbatim from §9) + policy table semantics (APPEND / MERGE / UPDATE / SKIP, cross-linking, supersede-never-delete) — PRD §9
+
+> Key decisions from this milestone (verbatim prompts as a testable artifact, code-owned provenance on `llm.Fact`, warnings-not-drops on validation failure, deferred prompt caching) are in `DECISIONS.md`.
+
+Verified: `go test ./internal/llm/...` green — prompt-builder tests assert every `{placeholder}` is interpolated (a leftover token would ship the literal string to the model), and validation tests cover each rejection rule plus the profile-slug exemption and the 200–300 char tolerance band. Rendered prompts eyeballed against §9 side by side. `ValidateFacts` returns warnings rather than dropping silently; nothing calls it yet — M5's route stage is the consumer, and it writes them to `jobs.warnings`.
 
 ---
 
