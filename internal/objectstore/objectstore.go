@@ -16,7 +16,11 @@ import (
 //go:embed schema.md
 var schemaDoc []byte
 
-const schemaObjectName = "_schema.md"
+// SchemaObjectName is the code-owned tree-schema doc. It is a reserved
+// name the router must never target for writes, but it is deliberately
+// readable — listable, cat-able and greppable — so the tree stays
+// self-describing to anything that mounts it (PRD §7).
+const SchemaObjectName = "_schema.md"
 
 type Config struct {
 	Endpoint  string
@@ -66,12 +70,12 @@ func EnsureBucket(ctx context.Context, client *minio.Client, bucket string) erro
 // deterministic, so this is cheap and keeps an upgraded binary's schema
 // doc from ever going stale against an existing bucket.
 func WriteSchemaDoc(ctx context.Context, client *minio.Client, bucket string) error {
-	_, err := client.PutObject(ctx, bucket, schemaObjectName,
+	_, err := client.PutObject(ctx, bucket, SchemaObjectName,
 		bytes.NewReader(schemaDoc), int64(len(schemaDoc)),
 		minio.PutObjectOptions{ContentType: "text/markdown"},
 	)
 	if err != nil {
-		return fmt.Errorf("write %s: %w", schemaObjectName, err)
+		return fmt.Errorf("write %s: %w", SchemaObjectName, err)
 	}
 	return nil
 }

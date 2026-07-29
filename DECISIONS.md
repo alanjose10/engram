@@ -315,6 +315,47 @@ reverted while implementing the `HashPayload` fix.
 
 ---
 
+## M6 — Memory Read API
+
+- **Two bugs around `_schema.md`, both found only by running it.** §7 says
+  the schema doc is "a reserved name like `grep`; the router never targets
+  it" *and* that it "is itself greppable". I collapsed those into one rule
+  and excluded it from every listing — which silently broke the
+  self-describing-tree property that is the entire reason for publishing it
+  inside the tree. The two clauses are about different verbs: never a
+  **write** target, always **readable**. The exclusion belongs in the
+  worker's `treeListing` (what the LLM may write to), not in the object
+  store's `List` (what readers see). Fixing that exposed a second bug
+  immediately behind it: `_schema.md` has no front-matter, so `ParseFile`
+  failed and `cat` returned a 500 while `grep` skipped it silently. The
+  read API now degrades to "whole object is the body" when front-matter is
+  absent — `cat` shouldn't require a file format.
+- **`.md` suffix resolves file-vs-directory.** Every memory file ends in
+  `.md` by schema, so the suffix is a reliable discriminator. The
+  alternative — speculatively fetching the object and falling back to a
+  listing on 404 — costs a wasted round trip on every directory request.
+- **cat and grep share one stripped view.** Both call
+  `memtree.StripBody`, so a grep hit's `line_number` addresses exactly the
+  line the default `cat` renders. Verified live rather than assumed. Making
+  this a shared function rather than two parallel implementations is what
+  makes the §5 "grep → cat → jump-to-line lines up" guarantee structural
+  instead of coincidental.
+- **Regex is compiled once, up front.** An invalid pattern is a `422
+  invalid_regex` before any file is fetched, rather than a per-file failure
+  partway through a scan. Go's RE2 has no backtracking, so a user-supplied
+  pattern can't cause catastrophic blowup — the ReDoS class simply doesn't
+  exist here.
+- **A single unreadable file doesn't fail the whole search.** grep logs and
+  skips it, on the reasoning that a partial result is more useful than a
+  500 — the opposite tradeoff from the write path, where partial success is
+  what the whole checkpoint/ledger design exists to avoid.
+- **Empty directories read as 404, except the root.** Object stores have no
+  real directories, so "no entries under this prefix" and "does not exist"
+  are genuinely the same condition. The root is the one case where an empty
+  listing is legitimate — a tree with nothing ingested yet.
+
+---
+
 ## Cross-cutting
 
 - **Race-recovery code that matches a Postgres error should match a named

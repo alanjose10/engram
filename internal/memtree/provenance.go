@@ -56,6 +56,18 @@ func StripLine(line string) string {
 	return text
 }
 
+// StripBody removes provenance markers from every line of a file body.
+// This stripped view is the canonical line-number space that cat and grep
+// share (PRD §5) — both go through this function so a grep hit's
+// line_number always addresses the same line the default cat view shows.
+func StripBody(body string) string {
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		lines[i] = StripLine(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // FormatMarks renders provenance marks back into their inline form, e.g.
 // "^tr_01J9X @2026-07-14 ^tr_01JA2 @2026-07-18".
 func FormatMarks(marks []ProvenanceMark) string {

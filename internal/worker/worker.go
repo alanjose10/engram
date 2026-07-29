@@ -115,7 +115,7 @@ func (w *Worker) process(ctx context.Context, job Job, logger *slog.Logger) erro
 
 	groups, warnings := Route(facts)
 
-	listing, err := w.tree.List(ctx)
+	listing, err := w.treeListing(ctx)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (w *Worker) extract(ctx context.Context, job Job, logger *slog.Logger) ([]l
 		return nil, fmt.Errorf("load messages: %w", err)
 	}
 
-	listing, err := w.tree.List(ctx)
+	listing, err := w.treeListing(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +185,25 @@ func (w *Worker) extract(ctx context.Context, job Job, logger *slog.Logger) ([]l
 	logger.Info("extraction checkpointed", "facts", len(facts))
 
 	return facts, nil
+}
+
+// treeListing returns the paths handed to the LLM, minus the code-owned
+// schema doc. The doc is readable and greppable by design (PRD §7), but it
+// must never appear as a candidate write target — offering it in the
+// listing is exactly how a model would come to propose writing there.
+func (w *Worker) treeListing(ctx context.Context) (llm.TreeListing, error) {
+	paths, err := w.tree.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	listing := make(llm.TreeListing, 0, len(paths))
+	for _, p := range paths {
+		if p == objectstore.SchemaObjectName {
+			continue
+		}
+		listing = append(listing, p)
+	}
+	return listing, nil
 }
 
 // toLLMTranscript stitches messages in seq order (AllMessages already

@@ -126,9 +126,20 @@ Unit tests cover routing (category→path mapping, grouping, events-slug repair,
 **Goal:** ls/cat/grep over the tree MinIO holds.
 **Depends on:** M0 (bucket), M2 (stripping/parsing). Can be built/tested against hand-seeded objects without waiting on M5.
 
-- [ ] `GET /memories/{path...}` — directory → ls (non-recursive default, `?recursive=true` if time permits) — PRD §5
-- [ ] `GET /memories/{path...}` — file → cat (provenance/front-matter stripped by default = canonical line-number space; `?provenance=true`, `Accept: application/json`) — PRD §5
-- [ ] `GET /memories/grep?q=&path=&ignore_case=&regex=` — substring default, RE2 regex opt-in, path scoping, 100-match cap + `truncated`, list+download+scan impl — PRD §5
+- [x] `GET /memories/{path...}` — directory → ls, incl. `?recursive=true` — PRD §5
+- [x] `GET /memories/{path...}` — file → cat (stripped by default = canonical line-number space; `?provenance=true`, `Accept: application/json` / `?format=json`) — PRD §5
+- [x] `GET /memories/grep?q=&path=&ignore_case=&regex=` — substring default, RE2 regex opt-in, path scoping, 100-match cap + `truncated`, list+download+scan impl — PRD §5
+
+> Key decisions from this milestone (`.md`-suffix path resolution, shared stripped view, schema-doc readability fix) are in `DECISIONS.md`.
+
+Verified live against a pipeline-seeded tree:
+- `ls` at root and on a subdirectory; `cat` in stripped, `?provenance=true`, and JSON forms (both `Accept:` and `?format=json`).
+- **grep/cat line-number agreement**, the §5 guarantee: grep reported the Berlin fact at line 3 and the Willow fact at line 4, matching the default `cat` view exactly — both go through `memtree.StripBody`, so they cannot drift.
+- grep substring / `ignore_case` / `regex` / `path=` scoping; empty result is `200` with `matches: []`, not `404`.
+- Error paths: `404` for missing file and missing directory, `422 invalid_regex`, `422 missing_query`.
+- `_schema.md` is listable, cat-able and greppable (§7) — see the bug note in `DECISIONS.md`.
+
+The 100-match truncation cap and subtree scoping at scale need a seeded object store; deferred to M7's testcontainers suite.
 
 ---
 

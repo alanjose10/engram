@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 )
@@ -25,21 +26,60 @@ func NewTree(client *minio.Client, bucket string) *Tree {
 	return &Tree{client: client, bucket: bucket}
 }
 
-// List returns every memory file path in the tree, excluding the
-// code-owned schema doc — the router must never target it, and including
-// it in the listing handed to the LLM would invite exactly that (PRD §7).
+// List returns every memory file path in the tree, including the
+// code-owned schema doc — it is deliberately readable and greppable
+// (PRD §7). Callers that must not offer it as a *write* target (the
+// worker, building the listing it hands to the LLM) filter it themselves.
 func (t *Tree) List(ctx context.Context) ([]string, error) {
 	var paths []string
 	for obj := range t.client.ListObjects(ctx, t.bucket, minio.ListObjectsOptions{Recursive: true}) {
 		if obj.Err != nil {
 			return nil, fmt.Errorf("list tree: %w", obj.Err)
 		}
-		if obj.Key == schemaObjectName || !strings.HasSuffix(obj.Key, ".md") {
+		if !strings.HasSuffix(obj.Key, ".md") {
 			continue
 		}
 		paths = append(paths, obj.Key)
 	}
 	return paths, nil
+}
+
+// Entry is one item in a directory listing.
+type Entry struct {
+	Name      string
+	IsDir     bool
+	Size      int64
+	UpdatedAt time.Time
+}
+
+// ListDir lists one level under prefix (or the whole subtree when
+// recursive). Object stores have no real directories — a "directory" is a
+// common prefix, which is why an empty one cannot exist and simply reads
+// as a 404 (PRD §5).
+func (t *Tree) ListDir(ctx context.Context, prefix string, recursive bool) ([]Entry, error) {
+	var entries []Entry
+	for obj := range t.client.ListObjects(ctx, t.bucket, minio.ListObjectsOptions{
+		Prefix:    prefix,
+		Recursive: recursive,
+	}) {
+		if obj.Err != nil {
+			return nil, fmt.Errorf("list %q: %w", prefix, obj.Err)
+		}
+		name := strings.TrimPrefix(obj.Key, prefix)
+		if name == "" {
+			continue
+		}
+		if isDir := strings.HasSuffix(obj.Key, "/"); isDir {
+			entries = append(entries, Entry{Name: strings.TrimSuffix(name, "/"), IsDir: true})
+			continue
+		}
+		entries = append(entries, Entry{
+			Name:      name,
+			Size:      obj.Size,
+			UpdatedAt: obj.LastModified,
+		})
+	}
+	return entries, nil
 }
 
 func (t *Tree) Get(ctx context.Context, path string) ([]byte, error) {
