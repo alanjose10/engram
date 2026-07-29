@@ -1,7 +1,13 @@
--- Initial schema, from docs/memory-wiki-prd.md §6, with one deliberate
--- deviation: the jobs.status CHECK constraint uses 'completed' instead of
--- the PRD's literal 'done', to match the API-facing status vocabulary in
--- PRD §4 exactly (no DB-value-to-API-value translation needed anywhere).
+-- Initial schema, from docs/memory-wiki-prd.md §6, with two deliberate
+-- deviations:
+--   - jobs.status CHECK constraint uses 'completed' instead of the PRD's
+--     literal 'done', to match the API-facing status vocabulary in PRD §4
+--     exactly (no DB-value-to-API-value translation needed anywhere).
+--   - transcripts.idempotency_key's UNIQUE constraint is explicitly named
+--     rather than left to Postgres's auto-generated name, since
+--     internal/transcripts/store.go's race-recovery code matches on the
+--     constraint name and an implicit, convention-derived name would
+--     silently stop matching if the column/table were ever renamed.
 
 CREATE TABLE transcripts (
     id               TEXT PRIMARY KEY,            -- ULID, "tr_" prefix
@@ -9,7 +15,7 @@ CREATE TABLE transcripts (
     occurred_at      TIMESTAMPTZ NOT NULL,
     ingested_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     metadata         JSONB NOT NULL DEFAULT '{}',
-    idempotency_key  TEXT UNIQUE,
+    idempotency_key  TEXT CONSTRAINT transcripts_idempotency_key_uniq UNIQUE,
     payload_hash     TEXT,
     message_count    INT NOT NULL DEFAULT 0
 );

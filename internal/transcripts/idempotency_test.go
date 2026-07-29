@@ -3,14 +3,11 @@ package transcripts
 import "testing"
 
 func TestHashPayload_KeyOrderIndependent(t *testing.T) {
-	a := []byte(`{"a":1,"b":2}`)
-	b := []byte(`{"b": 2, "a": 1}`)
-
-	hashA, err := HashPayload(a)
+	hashA, err := HashPayload([]byte(`{"a":1,"b":2}`))
 	if err != nil {
 		t.Fatalf("hash a: %v", err)
 	}
-	hashB, err := HashPayload(b)
+	hashB, err := HashPayload([]byte(`{"b": 2, "a": 1}`))
 	if err != nil {
 		t.Fatalf("hash b: %v", err)
 	}
@@ -20,21 +17,21 @@ func TestHashPayload_KeyOrderIndependent(t *testing.T) {
 	}
 }
 
-func TestHashPayload_NumberFormattingIndependent(t *testing.T) {
-	a := []byte(`{"x": 1.50}`)
-	b := []byte(`{"x": 1.5}`)
-
-	hashA, err := HashPayload(a)
+func TestHashPayload_LargeIntegerPrecisionPreserved(t *testing.T) {
+	// Two distinct integers either side of 2^53 must NOT collide via a
+	// float64 round-trip -- that would make Store.Create treat a
+	// genuinely different request as an idempotent replay.
+	hashA, err := HashPayload([]byte(`{"big_id": 9007199254740992}`))
 	if err != nil {
 		t.Fatalf("hash a: %v", err)
 	}
-	hashB, err := HashPayload(b)
+	hashB, err := HashPayload([]byte(`{"big_id": 9007199254740993}`))
 	if err != nil {
 		t.Fatalf("hash b: %v", err)
 	}
 
-	if hashA != hashB {
-		t.Fatalf("expected number-formatting-independent hashes to match: %s != %s", hashA, hashB)
+	if hashA == hashB {
+		t.Fatalf("expected distinct large integers to hash differently, got matching hash %s", hashA)
 	}
 }
 

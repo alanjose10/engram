@@ -60,6 +60,16 @@ func TestParseCreateInput_ValidationErrors(t *testing.T) {
 			wantCode: "empty_transcript",
 		},
 		{
+			name:     "text shorthand over 100KB",
+			body:     `{"text":"` + strings.Repeat("x", 100*1024+1) + `"}`,
+			wantCode: "content_too_large",
+		},
+		{
+			name:     "metadata null",
+			body:     `{"messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":null}`,
+			wantCode: "invalid_metadata",
+		},
+		{
 			name:     "invalid json",
 			body:     `not json`,
 			wantCode: "invalid_json",

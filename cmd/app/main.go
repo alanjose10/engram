@@ -72,7 +72,11 @@ func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (*pg
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect database: %w", err)
 	}
+	// Every error path below must close pool before returning -- once
+	// db.Connect succeeds it holds live connections that nothing else will
+	// release for us.
 	if err := db.Migrate(ctx, pool); err != nil {
+		pool.Close()
 		return nil, nil, fmt.Errorf("run migrations: %w", err)
 	}
 	logger.Info("database ready")
@@ -84,12 +88,15 @@ func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (*pg
 		UseSSL:    cfg.S3UseSSL,
 	})
 	if err != nil {
+		pool.Close()
 		return nil, nil, fmt.Errorf("connect object store: %w", err)
 	}
 	if err := objectstore.EnsureBucket(ctx, store, cfg.S3Bucket); err != nil {
+		pool.Close()
 		return nil, nil, fmt.Errorf("ensure bucket: %w", err)
 	}
 	if err := objectstore.WriteSchemaDoc(ctx, store, cfg.S3Bucket); err != nil {
+		pool.Close()
 		return nil, nil, fmt.Errorf("write schema doc: %w", err)
 	}
 	logger.Info("object store ready", "bucket", cfg.S3Bucket)
@@ -101,11 +108,21 @@ func runAPI(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *p
 	srv := httpapi.NewServer(logger, pool, store, cfg.S3Bucket)
 	srv.Addr = cfg.HTTPAddr
 
+	// ListenAndServe returns ErrServerClosed as soon as Shutdown closes the
+	// listeners -- well before Shutdown itself finishes draining in-flight
+	// connections (per net/http's own doc: "make sure the program doesn't
+	// exit and waits instead for Shutdown to return"). shutdownDone lets
+	// the caller (main, via its deferred pool.Close()) block until the
+	// drain actually completes, instead of racing it.
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("api server shutdown", "error", err)
+		}
 	}()
 
 	logger.Info("api server starting", "addr", cfg.HTTPAddr)
@@ -113,6 +130,8 @@ func runAPI(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *p
 		logger.Error("api server error", "error", err)
 		os.Exit(1)
 	}
+
+	<-shutdownDone
 }
 
 // runWorker will grow into the job-processing loop in M5 (PRD §8). For now

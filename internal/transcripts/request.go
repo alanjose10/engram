@@ -43,6 +43,9 @@ func ParseCreateInput(body []byte, now time.Time) (CreateInput, *ValidationError
 		if strings.TrimSpace(*req.Text) == "" {
 			return CreateInput{}, &ValidationError{Code: "empty_transcript", Field: "text", Message: "text must not be empty"}
 		}
+		if len(*req.Text) > MaxMessageContentBytes {
+			return CreateInput{}, &ValidationError{Code: "content_too_large", Field: "text", Message: "text exceeds 100KB"}
+		}
 		messages = []Message{{Seq: 1, Role: "text", Content: *req.Text}}
 	} else {
 		msgs, verr := parseMessages(req.Messages)
@@ -122,8 +125,13 @@ func parseMetadata(raw json.RawMessage) (json.RawMessage, *ValidationError) {
 		return nil, &ValidationError{Code: "metadata_too_large", Field: "metadata", Message: "metadata exceeds 16KB"}
 	}
 
+	// A JSON object decodes to a non-nil map even when empty ({}); a JSON
+	// null is a documented no-op for json.Unmarshal into a map and leaves
+	// obj nil without an error, so obj == nil after a successful decode
+	// means the input was null (or another non-object scalar Unmarshal
+	// happens to accept), which must still be rejected here.
 	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 		return nil, &ValidationError{Code: "invalid_metadata", Field: "metadata", Message: "metadata must be a JSON object"}
 	}
 

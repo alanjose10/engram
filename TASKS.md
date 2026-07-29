@@ -62,6 +62,22 @@ Verified end-to-end: `docker compose up --build` from a clean volume state bring
 
 Verified end-to-end against a fresh `docker compose up --build` (post volume-wipe): create (structured + `text` shorthand), get (with/without `include_messages`), cursor pagination (mid-list and end-of-list), idempotency replay/conflict (including the reordered-JSON-keys case), all `422` validation paths, `404`, and the full retry lifecycle (`failed`→`pending`→`409` on a second retry, `404` on a nonexistent transcript). Unit tests: `internal/transcripts/{idempotency,request}_test.go`, `internal/httpapi/pagination_test.go` — all passing (`go test ./...`).
 
+### Post-M1 code review fixes
+
+An 8-angle `/code-review` pass (correctness + reuse/simplification/efficiency/altitude/conventions, each independently verified) found 10 issues, all addressed:
+
+- **Correctness (5, all confirmed live with curl before/after)**:
+  - Graceful shutdown could close the Postgres pool before `http.Server.Shutdown` actually finished draining in-flight requests (`ListenAndServe` returns `ErrServerClosed` as soon as `Shutdown` closes the listeners, not when the drain completes — `cmd/app/main.go` now blocks on a `shutdownDone` channel and logs `Shutdown`'s error).
+  - `{"text": "..."}` shorthand had no `MaxMessageContentBytes` check, unlike the structured `messages` path — could accept up to ~256KB in one message vs. the documented 100KB cap.
+  - `metadata: null` bypassed the "must be a JSON object" rule (`json.Unmarshal` of `null` into a map is a documented no-op) — now explicitly rejected.
+  - `HashPayload`'s canonicalization decoded numbers as `float64`, so two distinct integers above 2^53 in `metadata` could collide to the same hash and cause a false idempotent-replay instead of `409` — switched to `json.Decoder.UseNumber()`.
+  - `bootstrap()` leaked the Postgres pool on every error path after `db.Connect` succeeded (masked today by `main()`'s immediate `os.Exit(1)`, but a leaky contract) — now closes it on every failure branch.
+  - **One self-caught regression**: first attempt at the `HashPayload` fix also made it take the parsed `CreateInput` instead of raw bytes (to avoid a second full-body JSON decode). Live idempotency testing caught that this bakes the server-defaulted `occurred_at` (set to `time.Now()` when the client omits it) into the hash, breaking replay for any request without an explicit `occurred_at` — reverted to hashing raw bytes (keeping the `UseNumber` fix), documented why in the code.
+- **Cleanup (3)**: extracted `resolveReplay` (was duplicated between `Create`'s pre-check and its unique-violation race-recovery branch); extracted `transcriptColumns`/`scanTranscript` (the 7-column transcript SELECT/RETURNING list and scan order was independently copy-pasted 3×); gave `idempotency_key`'s UNIQUE constraint an explicit name (`transcripts_idempotency_key_uniq`) instead of relying on Postgres's auto-generated one, which the race-recovery code matches by string.
+- **Efficiency (1)**: `ListMessages` combined its 3 sequential round-trips (exists check, count, page) into 1 in the common case (page has ≥1 row, via a scalar-subquery total riding along with the page), falling back to the exists+count queries only for the empty-page edge case — verified `total`/`has_more`/`next_cursor` stay correct at every pagination boundary.
+
+Migration edited again for the explicit constraint name (another `docker compose down -v` to reapply). Full curl regression re-run after every fix; all still green.
+
 ---
 
 ## M2 — Memory File Format & Tree Primitives
