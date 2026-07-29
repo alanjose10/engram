@@ -60,10 +60,14 @@ An 8-angle `/code-review` pass (correctness + reuse/simplification/efficiency/al
 **Goal:** pure, unit-testable building blocks that both the worker and read API depend on. No DB/object-store wiring required — good candidate to hand to a sub-agent in isolation.
 **Depends on:** M0 (module layout only).
 
-- [ ] Path/slug validator — categories enum, `^[a-z0-9-]{1,60}$` slugs, depth cap 3, reserved names (`grep`, `_schema.md`) rejected as LLM targets — PRD §7
-- [ ] Front-matter parser + reserializer (`path`, `updated_at`, `source_transcripts`) — code-owned, never touched by the merge LLM — PRD §7, §8 (step 5)
-- [ ] Provenance marker format: parse `^tr_id @date`, strip for default cat/grep view — PRD §7, §5
-- [ ] Fresh-file renderer (code, no LLM, used when target file doesn't exist yet) — PRD §7, §8 (step 5)
+- [x] Path/slug validator — categories enum, `^[a-z0-9-]{1,60}$` slugs, depth cap 3, reserved names (`grep`, `_schema.md`) rejected as LLM targets — PRD §7
+- [x] Front-matter parser + reserializer (`path`, `updated_at`, `source_transcripts`) — code-owned, never touched by the merge LLM — PRD §7, §8 (step 5)
+- [x] Provenance marker format: parse `^tr_id @date`, strip for default cat/grep view — PRD §7, §5
+- [x] Fresh-file renderer (code, no LLM, used when target file doesn't exist yet) — PRD §7, §8 (step 5)
+
+> Key decisions from this milestone (hand-rolled front-matter parsing, multi-marker provenance) are in `DECISIONS.md`.
+
+Verified via `go test ./internal/memtree/...` (no docker compose needed — pure, offline-testable package). Per the take-home-scope convention now in `CLAUDE.md`, each file has one solid happy-path test plus the edge cases that define the actual correctness contract (path rejections, multi-marker provenance), and a `t.Skip("TODO: ...")` stub naming further edge cases deferred for time.
 
 ---
 

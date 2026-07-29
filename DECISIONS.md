@@ -137,6 +137,36 @@ reverted while implementing the `HashPayload` fix.
 
 ---
 
+## M2 — Memory File Format & Tree Primitives
+
+- **Hand-rolled front-matter parsing, no YAML library.** The front-matter
+  schema is fixed to exactly three code-owned keys (`path`, `updated_at`,
+  `source_transcripts`) and never contains arbitrary content — the PRD is
+  explicit that this is entirely code-owned, never LLM-authored. A full
+  YAML parser buys generality (multiline scalars, anchors, nested
+  structures) this format will never use, in exchange for a new
+  dependency. Continues the M0/M1 pattern (hand-rolled migrations, stdlib
+  router/logging) of preferring ~30 lines of obvious code over a
+  dependency when the actual format need is narrow and fixed.
+- **Provenance parsing supports multiple markers per line, not just one.**
+  The PRD's file-anatomy example (§7) only ever shows a single
+  `^tr_id @date` marker, but the merge policy table (§9) requires a line
+  to accumulate more than one over time — a MERGE keeps both the old and
+  new fact's markers, and a SKIP (exact duplicate) appends the new
+  transcript's id to the existing line's provenance. Read the PRD as a
+  whole rather than the example literally: `ParseLine` parses zero-or-more
+  trailing markers per line. This is also the primitive the M5 worker's
+  "no-loss invariant" check (§8: every old provenance marker must survive
+  a merge) will reuse directly.
+- **Path depth cap interpreted as ≤3 total path segments.** The PRD says
+  "depth cap 3" without defining the unit precisely. Interpreted as
+  `category/[subdir/]file.md` — at most 3 segments total, not 3
+  subdirectory levels below the category. Documented as an explicit
+  judgment call in `internal/memtree/path.go` since the PRD text alone
+  doesn't fully disambiguate it.
+
+---
+
 ## Cross-cutting
 
 - **Race-recovery code that matches a Postgres error should match a named
