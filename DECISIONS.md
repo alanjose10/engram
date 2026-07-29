@@ -260,6 +260,61 @@ reverted while implementing the `HashPayload` fix.
 
 ---
 
+## M5 — Worker Pipeline
+
+- **The no-loss invariant counts marker occurrences; PRD §8's literal
+  wording is too weak.** §8 says "every provenance marker present in the
+  old body appears in the new body" — set membership. Implemented that way
+  first, and a unit test immediately exposed the hole: a file normally
+  holds several facts from the *same* transcript, which share an identical
+  marker, so deleting one of them leaves the marker still "present" via its
+  siblings and the check passes. Switched to requiring each marker's
+  occurrence count to be non-decreasing. This stays correct against the §9
+  policy table because every rule there maps one new fact onto one existing
+  line — no rule consolidates two existing lines — so a legitimate merge
+  never reduces a count. Worth noting the invariant is the whole reason a
+  bad merge degrades into `## Unmerged` instead of silently losing history,
+  so a weak version of it would have been quietly load-bearing.
+- **`attempts` increments at claim time, not on failure.** §8 describes
+  `attempts + 1` on the transient-failure path. Same end state there, but
+  incrementing at claim also bounds a crash loop: a worker that dies
+  mid-job is reclaimed by the stale-lock reaper, and if the counter only
+  advanced on a *graceful* failure that cycle would repeat forever.
+- **Events slugs are repaired, not rejected.** The prompt asks for
+  `yyyy-mm-topic`; a model returning a bare topic would otherwise have a
+  perfectly good fact rejected on a formatting technicality. The router
+  prefixes it from the fact's own `occurred_at` — a deterministic repair
+  using data the pipeline already holds, not invented content. Aligns with
+  the PRD's "never drop a memorable fact" principle.
+- **The stub had to emit provenance markers.** Caught during the first
+  live end-to-end run, not by unit tests: every stub merge was failing the
+  worker's validator and dumping facts under `## Unmerged`
+  (`completed_with_warnings` on every job). The stub was appending bare
+  `- fact` lines while the merge prompt explicitly requires "Every line
+  keeps its provenance markers". A stub that violates a constraint the real
+  model is held to means the keyless E2E path exercises only the failure
+  branch — precisely the opposite of what the stub exists for. Fixed, and
+  the stub test now asserts the marker. General lesson: a fake that doesn't
+  satisfy the system's own invariants tests the wrong path.
+- **Job-queue SQL lives in `internal/worker`, not a separate `jobs`
+  package.** `transcripts.Store` already touches the jobs table, so there
+  are now two writers — but they're different query sets serving different
+  concerns: the API-facing lifecycle (create, retry, read status) versus
+  the worker-facing claim/checkpoint/complete. The worker is the only
+  consumer of the latter, so co-locating keeps it cohesive rather than
+  adding a package boundary that nothing else crosses.
+- **`all` now waits for the worker to drain on shutdown.** Same
+  shutdown-ordering trap the API server had: `main`'s deferred
+  `pool.Close()` would otherwise run while a job was still mid-flight.
+  Added a `WaitGroup` around the worker goroutine.
+- **Serial by design, concurrency deferred.** One job at a time means
+  concurrent read-modify-write on a memory file cannot happen, which is why
+  no CAS is needed on the object store (§2). `WORKER_CONCURRENCY > 1` needs
+  conditional PUTs first; noted as a TODO at the loop rather than
+  half-implemented.
+
+---
+
 ## Cross-cutting
 
 - **Race-recovery code that matches a Postgres error should match a named

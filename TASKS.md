@@ -103,12 +103,22 @@ Verified: `go test ./internal/llm/...` green — prompt-builder tests assert eve
 **Goal:** end-to-end background processing — claim → extract → route → apply → complete — with full reliability semantics.
 **Depends on:** M1 (jobs table populated), M2, M3, M4.
 
-- [ ] Job claiming query (`SKIP LOCKED`, stale-lock reap at 10min, `next_run_at` backoff gating) — PRD §8 (step 1)
-- [ ] Extract stage + checkpoint to `jobs.extraction_result` (skip if already set) — PRD §8 (step 2-3)
-- [ ] Route stage (code, no LLM): validate + group facts by target file against current tree listing — PRD §8 (step 4)
-- [ ] Apply stage per file: ledger check (skip if `source_transcripts` already lists this transcript) → fresh-file render / `events/` code-append / merge (LLM #2) → validate → PUT — PRD §8 (step 5)
-- [ ] No-loss invariant validator (every old provenance marker present in new body) — PRD §8, §9
-- [ ] Failure policy: transient → backoff + retry (max 3 attempts) → `failed`; merge-validation-fails-twice → `## Unmerged` + `completed_with_warnings`; empty transcript → cheap completion — PRD §8 (Failure policy)
+- [x] Job claiming query (`SKIP LOCKED`, stale-lock reap at 10min, `next_run_at` backoff gating) — PRD §8 (step 1)
+- [x] Extract stage + checkpoint to `jobs.extraction_result` (skip if already set) — PRD §8 (step 2-3)
+- [x] Route stage (code, no LLM): validate + group facts by target file — PRD §8 (step 4)
+- [x] Apply stage per file: ledger check → fresh-file render / `events/` code-append / merge (LLM #2) → validate → PUT — PRD §8 (step 5)
+- [x] No-loss invariant validator — **occurrence-counting**, not set membership; see `DECISIONS.md` — PRD §8, §9
+- [x] Failure policy: transient → backoff + retry (max 3 attempts) → `failed`; merge-validation-fails-twice → `## Unmerged` + `completed_with_warnings`; empty transcript → cheap completion — PRD §8 (Failure policy)
+
+> Key decisions from this milestone (occurrence-counting no-loss invariant, claim-time attempt increment, events-slug repair, stub provenance fix) are in `DECISIONS.md`.
+
+Verified live against a wiped stack, end to end:
+- Ingest → `pending` → `completed` with `memory_files_written` populated; generated file has correct front-matter, ledger, derived title, and per-fact provenance markers, with the assistant turn correctly excluded.
+- **Merge path**: a second transcript updated the same file — prior facts and their original provenance preserved, new fact appended with its own marker, `source_transcripts` now listing both.
+- **Both idempotency layers**: a replayed job logged `replaying extraction checkpoint` (no re-extraction, zero tokens) and `memory file skipped; transcript already in ledger` (no duplicate facts).
+- **Failure policy**: a bogus API key produced a real 401 → job back to `pending` with `attempts=1`, `next_run_at` in the future and `last_error` stored (no spin); exhausting `max_attempts` transitioned it to `failed`.
+
+Unit tests cover routing (category→path mapping, grouping, events-slug repair, invalid-fact warnings) and the no-loss invariant. Queue claiming under concurrent workers and stale-lock reaping need real Postgres — deferred to M7's testcontainers suite.
 
 ---
 

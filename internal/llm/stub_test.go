@@ -60,7 +60,7 @@ func TestStub_ExtractIsDeterministic(t *testing.T) {
 func TestStub_MergeAppends(t *testing.T) {
 	s := NewStub()
 	body := FileBody("# Berlin move\n\n- Existing fact")
-	facts := []Fact{{Fact: "New fact", OccurredAt: testNow}}
+	facts := []Fact{{Fact: "New fact", TranscriptID: "tr_1", OccurredAt: testNow}}
 
 	got, err := s.Merge(context.Background(), body, facts, nil)
 	if err != nil {
@@ -71,6 +71,12 @@ func TestStub_MergeAppends(t *testing.T) {
 	}
 	if !strings.Contains(string(got), "- New fact") {
 		t.Errorf("merge did not append the new fact: %q", got)
+	}
+	// The stub must satisfy the same provenance constraint the merge prompt
+	// puts on a real model, or the worker's no-loss validator rejects every
+	// stub merge.
+	if !strings.Contains(string(got), "^tr_1 @") {
+		t.Errorf("merge did not attach a provenance marker: %q", got)
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"engram/internal/memtree"
 )
 
 // Stub is a deterministic, keyless Provider. It powers the test pyramid
@@ -66,11 +68,21 @@ func (s *Stub) Extract(ctx context.Context, t Transcript, listing TreeListing) (
 // row of the merge policy table (PRD §9). It deliberately implements only
 // that row — MERGE/UPDATE/SKIP need real judgment, and having the stub
 // fake them would make merge-behavior tests meaningless.
+//
+// It must emit provenance markers, exactly as the merge prompt requires of
+// a real model ("Every line keeps its provenance markers"). Without them
+// the worker's no-loss validator rejects every stub merge and parks the
+// facts under "## Unmerged" — which would mean the keyless end-to-end path
+// only ever exercises the failure branch.
 func (s *Stub) Merge(ctx context.Context, body FileBody, facts []Fact, listing TreeListing) (FileBody, error) {
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(string(body), "\n"))
 	for _, f := range facts {
-		fmt.Fprintf(&b, "\n- %s", f.Fact)
+		mark := memtree.FormatMarks([]memtree.ProvenanceMark{{
+			TranscriptID: f.TranscriptID,
+			OccurredAt:   f.OccurredAt,
+		}})
+		fmt.Fprintf(&b, "\n- %s %s", f.Fact, mark)
 	}
 	b.WriteString("\n")
 	return FileBody(b.String()), nil
