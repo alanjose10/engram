@@ -91,6 +91,50 @@ milestone starts). This is a decisions log, not a status tracker — see
   recorded here since it shapes the `internal/transcripts` /
   `internal/memtree` (M2) boundary.
 
+### Post-M1 code review fixes
+
+An 8-angle `/code-review` pass (correctness + reuse/simplification/
+efficiency/altitude/conventions, each finding independently re-verified
+before being reported) found 10 issues, all addressed:
+
+- **Correctness (5, each confirmed live with curl before/after the fix)**:
+  - Graceful shutdown could close the Postgres pool before
+    `http.Server.Shutdown` actually finished draining in-flight requests —
+    `ListenAndServe` returns `ErrServerClosed` as soon as `Shutdown` closes
+    the listeners, not when the drain completes. `cmd/app/main.go` now
+    blocks on a `shutdownDone` channel and logs `Shutdown`'s error instead
+    of discarding it.
+  - `{"text": "..."}` shorthand had no `MaxMessageContentBytes` check,
+    unlike the structured `messages` path — could accept up to ~256KB in
+    one message vs. the documented 100KB cap.
+  - `metadata: null` bypassed the "must be a JSON object" rule
+    (`json.Unmarshal` of `null` into a Go map is a documented no-op that
+    returns no error) — now explicitly rejected.
+  - `HashPayload`'s canonicalization decoded numbers as `float64`, so two
+    distinct integers above 2^53 in client-controlled `metadata` could
+    collide to the same hash and cause a false idempotent-replay instead
+    of `409` — switched to `json.Decoder.UseNumber()`.
+  - `bootstrap()` leaked the Postgres pool on every error path after
+    `db.Connect` succeeded (masked today by `main()`'s immediate
+    `os.Exit(1)`, but a leaky contract) — now closes it on every failure
+    branch.
+- **Cleanup (3)**: extracted `resolveReplay` (idempotent-replay resolution
+  was duplicated between `Create`'s pre-check and its unique-violation
+  race-recovery branch); extracted `transcriptColumns`/`scanTranscript`
+  (the 7-column transcript SELECT/RETURNING list and scan order was
+  independently copy-pasted across 3 query sites); named the
+  `idempotency_key` UNIQUE constraint explicitly (see the cross-cutting
+  entry below).
+- **Efficiency (1)**: `ListMessages` combined its 3 sequential Postgres
+  round-trips (exists check, count, page fetch) into 1 in the common case
+  — a scalar-subquery total rides along with the page query — falling
+  back to the exists+count queries only for the empty-page edge case.
+  Verified `total`/`has_more`/`next_cursor` stay correct at every
+  pagination boundary (mid-list, last page, past-the-end).
+
+See the idempotency-hashing entry above for the regression caught and
+reverted while implementing the `HashPayload` fix.
+
 ---
 
 ## Cross-cutting

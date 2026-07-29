@@ -27,15 +27,9 @@ Legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] `GET /healthz` (DB + object store reachability) — PRD §11
 - [x] Structured logging via stdlib `log/slog`, JSON handler — PRD §11
 
-> Design notes (resolved in brainstorm):
-> - `_schema.md` stays fully static/code-owned — no live index, no LLM-driven evolution. `go:embed`d in `internal/objectstore/schema.md`.
-> - Migrations: hand-rolled runner instead of golang-migrate (single dev, single Postgres target, no rollback need). Wrapped in a Postgres advisory lock (`internal/db/migrate.go`) since `api` and `worker` boot concurrently in compose and would otherwise race on `CREATE TABLE IF NOT EXISTS` in Postgres's own catalog — hit and fixed this during M0.
-> - Router: stdlib `net/http.ServeMux` (Go 1.22+ method+wildcard routing), no chi — covers the `/memories/{path...}` need called out in the PRD's stack table.
-> - Logging: stdlib `log/slog`, no zerolog/zap.
+> Key decisions from this milestone (static `_schema.md`, hand-rolled migrations, stdlib router/logging, the two concurrent-boot races found and fixed) are in `DECISIONS.md`.
 
 Verified end-to-end: `docker compose up --build` from a clean volume state brings up all four services with no manual steps; `GET /healthz` returns `200 {"status":"ok",...}`; `_schema.md` confirmed present in the bucket via `mc cat`; a restart re-runs migrations idempotently (no duplicate-apply, no advisory-lock deadlock); `go run ./cmd/app all` works standalone against compose-exposed ports.
-
-> Follow-up fix (found during M1 verification): `EnsureBucket` had the same class of concurrent-boot race as the migration runner — `api`/`worker` both call `BucketExists`→`MakeBucket` and can both see "doesn't exist," so the loser got `BucketAlreadyOwnedByYou`. Fixed in `internal/objectstore/objectstore.go` by tolerating that error code as success rather than trying to prevent the race.
 
 ---
 
@@ -52,31 +46,13 @@ Verified end-to-end: `docker compose up --build` from a clean volume state bring
 - [x] `GET /transcripts/:id/messages` — **cursor pagination (`after`/`limit`), not `offset`/`limit`** — see notes below — PRD §4
 - [x] `POST /transcripts/:id/retry` (failed → pending, attempts cleared, `next_run_at=now()`) — PRD §4
 
-> Design notes (resolved with the user during M1 planning — all deliberate departures from the PRD's literal text):
-> - **Job status vocabulary.** PRD §4 prose uses `completed`; the §6 DDL (as originally applied) used `'done'`. Fixed at the source instead of translating in code: edited `0001_init.sql`'s CHECK constraint to `'completed'` (required a local `docker compose down -v` to reapply — no other environment depended on the old value). DB and API status strings are now identical everywhere, so no mapping function exists.
-> - **Pagination.** `GET /transcripts/:id/messages` uses keyset/cursor pagination (`after`=last seq seen, `limit`) instead of the PRD's literal `offset`/`limit` — `OFFSET` forces Postgres to scan-and-discard every skipped row even with an index; `messages`' PK `(transcript_id, seq)` lets `WHERE seq > :cursor ORDER BY seq LIMIT :n` ride that index directly. Response includes `next_cursor`/`has_more`/`total`.
-> - **Idempotency hashing.** `payload_hash` hashes a canonicalized re-serialization of the request body (`internal/transcripts/idempotency.go`), not the raw bytes — otherwise semantically-identical retries with reordered JSON keys would hash differently and spuriously `409` instead of replaying. Go's `encoding/json` sorts map keys alphabetically on marshal, so this is free (no new dependency); verified live that reordered-but-identical bodies replay as `200` while genuinely different bodies still `409`.
-> - **Transcript IDs.** `github.com/oklog/ulid/v2` for time-sortable `tr_<ULID>` IDs, matching the DDL's `-- ULID, "tr_" prefix` comment (new direct dependency).
-> - Package split: `internal/transcripts` (pure validation/hashing + Postgres `Store`, no `net/http`) vs `internal/httpapi` (thin handlers). `internal/httpapi/response.go` introduces the repo's first shared JSON/error-envelope helpers.
-> - Found and fixed a second concurrent-boot race during verification: `EnsureBucket` (M0 code) — see M0 notes above.
+> Key decisions from this milestone (status-vocabulary fix, cursor pagination, idempotency hashing incl. a self-caught regression, ULID IDs, package split, named-constraint race recovery) are in `DECISIONS.md`.
 
 Verified end-to-end against a fresh `docker compose up --build` (post volume-wipe): create (structured + `text` shorthand), get (with/without `include_messages`), cursor pagination (mid-list and end-of-list), idempotency replay/conflict (including the reordered-JSON-keys case), all `422` validation paths, `404`, and the full retry lifecycle (`failed`→`pending`→`409` on a second retry, `404` on a nonexistent transcript). Unit tests: `internal/transcripts/{idempotency,request}_test.go`, `internal/httpapi/pagination_test.go` — all passing (`go test ./...`).
 
 ### Post-M1 code review fixes
 
-An 8-angle `/code-review` pass (correctness + reuse/simplification/efficiency/altitude/conventions, each independently verified) found 10 issues, all addressed:
-
-- **Correctness (5, all confirmed live with curl before/after)**:
-  - Graceful shutdown could close the Postgres pool before `http.Server.Shutdown` actually finished draining in-flight requests (`ListenAndServe` returns `ErrServerClosed` as soon as `Shutdown` closes the listeners, not when the drain completes — `cmd/app/main.go` now blocks on a `shutdownDone` channel and logs `Shutdown`'s error).
-  - `{"text": "..."}` shorthand had no `MaxMessageContentBytes` check, unlike the structured `messages` path — could accept up to ~256KB in one message vs. the documented 100KB cap.
-  - `metadata: null` bypassed the "must be a JSON object" rule (`json.Unmarshal` of `null` into a map is a documented no-op) — now explicitly rejected.
-  - `HashPayload`'s canonicalization decoded numbers as `float64`, so two distinct integers above 2^53 in `metadata` could collide to the same hash and cause a false idempotent-replay instead of `409` — switched to `json.Decoder.UseNumber()`.
-  - `bootstrap()` leaked the Postgres pool on every error path after `db.Connect` succeeded (masked today by `main()`'s immediate `os.Exit(1)`, but a leaky contract) — now closes it on every failure branch.
-  - **One self-caught regression**: first attempt at the `HashPayload` fix also made it take the parsed `CreateInput` instead of raw bytes (to avoid a second full-body JSON decode). Live idempotency testing caught that this bakes the server-defaulted `occurred_at` (set to `time.Now()` when the client omits it) into the hash, breaking replay for any request without an explicit `occurred_at` — reverted to hashing raw bytes (keeping the `UseNumber` fix), documented why in the code.
-- **Cleanup (3)**: extracted `resolveReplay` (was duplicated between `Create`'s pre-check and its unique-violation race-recovery branch); extracted `transcriptColumns`/`scanTranscript` (the 7-column transcript SELECT/RETURNING list and scan order was independently copy-pasted 3×); gave `idempotency_key`'s UNIQUE constraint an explicit name (`transcripts_idempotency_key_uniq`) instead of relying on Postgres's auto-generated one, which the race-recovery code matches by string.
-- **Efficiency (1)**: `ListMessages` combined its 3 sequential round-trips (exists check, count, page) into 1 in the common case (page has ≥1 row, via a scalar-subquery total riding along with the page), falling back to the exists+count queries only for the empty-page edge case — verified `total`/`has_more`/`next_cursor` stay correct at every pagination boundary.
-
-Migration edited again for the explicit constraint name (another `docker compose down -v` to reapply). Full curl regression re-run after every fix; all still green.
+An 8-angle `/code-review` pass (correctness + reuse/simplification/efficiency/altitude/conventions, each independently verified) found 10 issues — 5 correctness, 3 cleanup, 1 efficiency, plus a regression self-caught and reverted while fixing one of them — all addressed. Details in `DECISIONS.md`. Full curl regression re-run after every fix; all still green.
 
 ---
 
