@@ -16,10 +16,21 @@ import (
 // DefaultPollInterval is how often an idle worker looks for new jobs.
 const DefaultPollInterval = 2 * time.Second
 
+// TreeStore is the object-store surface the pipeline needs. It exists as
+// an interface (satisfied by *objectstore.Tree) so the integration suite
+// can wrap it with fault injection — the crash-replay test makes Put fail
+// partway through a job deterministically, no process-killing required
+// (PRD §10).
+type TreeStore interface {
+	List(ctx context.Context) ([]string, error)
+	Get(ctx context.Context, path string) ([]byte, error)
+	Put(ctx context.Context, path string, data []byte) error
+}
+
 type Worker struct {
 	queue       *Queue
 	transcripts *transcripts.Store
-	tree        *objectstore.Tree
+	tree        TreeStore
 	provider    llm.Provider
 	logger      *slog.Logger
 
@@ -28,7 +39,7 @@ type Worker struct {
 	now func() time.Time
 }
 
-func New(queue *Queue, store *transcripts.Store, tree *objectstore.Tree, provider llm.Provider, logger *slog.Logger) *Worker {
+func New(queue *Queue, store *transcripts.Store, tree TreeStore, provider llm.Provider, logger *slog.Logger) *Worker {
 	return &Worker{
 		queue:        queue,
 		transcripts:  store,
@@ -74,6 +85,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// ProcessOne claims and runs at most one job, reporting whether one was
+// claimed. Exported for the integration suite, which needs to step the
+// pipeline one job at a time (crash-replay, backoff assertions) rather
+// than race against the polling loop.
+func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
+	return w.processNext(ctx)
 }
 
 // processNext claims and runs one job. It reports whether a job was

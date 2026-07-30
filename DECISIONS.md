@@ -356,6 +356,63 @@ reverted while implementing the `HashPayload` fix.
 
 ---
 
+## M7 — Testing Pyramid
+
+- **This is the one milestone where the take-home "lean tests" convention
+  in `CLAUDE.md` deliberately does not apply.** Everywhere else the
+  convention trims edge cases to a `t.Skip` stub; here the pyramid *is* the
+  deliverable, so the integration and E2E layers are written out properly.
+  The earlier stubs are left in place — they document the intended surface,
+  and the new layers cover the behaviors that actually carry risk.
+- **Three named build tags instead of the PRD's single `-slow` flag.**
+  §10 sketches one flag, but the three slow layers have genuinely different
+  prerequisites: `integration` needs Docker, `e2e` needs an already-running
+  stack, `eval` needs an API key and real money. Collapsing them into one
+  tag would mean you can't run the free-and-hermetic Docker tests without
+  also firing paid model calls. `go test ./...` stays fast and dependency-free.
+- **The worker's object store became a `TreeStore` interface, purely to
+  make crash-replay testable.** The PRD asks for a fault-injection hook so
+  the crash-replay test is deterministic rather than process-killing. A
+  one-method-per-operation interface satisfied by `*objectstore.Tree` is
+  the cheapest seam that allows it; the test wraps it to fail the Nth `Put`.
+  This is the rare case where a production abstraction is justified by
+  testability alone — and it's worth it, because "a crash anywhere resumes
+  with exactly the missing work" is the system's central reliability claim
+  and would otherwise be untested.
+- **`Worker.ProcessOne` is exported for the same reason.** The integration
+  suite must step the pipeline one job at a time to assert intermediate
+  state (job pending after a fault, file missing, then present after
+  retry). Racing against the polling loop would make those assertions
+  flaky.
+- **Concurrency assertions use real contention, not mocks.** The
+  `SKIP LOCKED` test runs 8 goroutines against one queue and asserts every
+  job is claimed exactly once; the idempotency test runs 8 concurrent
+  creates with one key and asserts they collapse to a single transcript.
+  Both exercise paths that only exist because of a race — the
+  unique-violation recovery branch in `Store.Create` is unreachable
+  sequentially, so a non-concurrent test would report coverage while
+  proving nothing.
+- **`SetupTest` truncates between queue tests.** Claim order depends on
+  `next_run_at`, so a leaked pending job from an earlier test gets claimed
+  first and makes assertions non-reproducible. Learned the hard way that
+  suite-level isolation isn't enough for queue semantics.
+- **Evals assert behavior, not wording.** Fact phrasing is the model's
+  choice; the *information surviving* is what matters. So content is fuzzy
+  matched (case-insensitive, several accepted synonyms) while the
+  structured fields the router depends on — category and slug — are matched
+  exactly. The negative assertions are the valuable ones: no unadopted
+  assistant suggestion, no uncommitted speculation, no unresolved relative
+  date. Each eval also runs its output through `ValidateFacts`, so a prompt
+  regression that produces router-rejected facts fails loudly rather than
+  silently reducing yield.
+- **Two E2E failures on first run were test bugs, not app bugs.** I
+  asserted against pretty-printed JSON (`"matches": []`) while the API
+  emits compact JSON. Fixed by asserting on parsed structures instead of
+  raw substrings — brittle string matching on a serialized shape is exactly
+  the wrong thing to assert in a black-box test.
+
+---
+
 ## Cross-cutting
 
 - **Race-recovery code that matches a Postgres error should match a named

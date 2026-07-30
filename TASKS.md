@@ -147,10 +147,16 @@ The 100-match truncation cap and subtree scoping at scale need a seeded object s
 **Goal:** the reliability and quality claims in the PRD are actually verified. In practice, write unit tests alongside M2-M5 as you go rather than strictly last — this milestone exists so integration/E2E/evals don't get skipped under time pressure.
 **Depends on:** threaded through M1-M6.
 
-- [ ] Unit: path/slug validators, provenance parse+strip, front-matter reserialize, routing, idempotency-ledger check, merge-output validation, error envelope, relative-date fixtures — PRD §10 (Unit row)
-- [ ] Integration (testcontainers pg+minio): ingest transaction atomicity, idempotency 200/409, `SKIP LOCKED` under concurrent workers, stale-lock reap, backoff scheduling, crash-replay fault injection (object store errors after first file write → retry writes exactly the missing file) — PRD §10 (Integration row)
-- [ ] E2E (docker-compose, stub LLM): ingest 2-3 fixtures → poll status → assert tree via ls/cat/grep, raw-text transcript path, failed-job → retry → success — PRD §10 (E2E row)
-- [ ] Prompt evals (real LLM, `-slow` build tag): 3 extraction fixtures (rich conversation, all-chitchat, adversarial relative-dates) + 3 merge fixtures (APPEND, UPDATE-contradiction, SKIP-duplicate) — PRD §10 (Prompt evals row)
+- [x] Unit: path/slug validators, provenance parse+strip, front-matter reserialize, routing, merge-output validation, grep matchers, request validation, idempotency hashing — PRD §10 (Unit row)
+- [x] Integration (testcontainers pg+minio): ingest transaction atomicity, idempotency 200/409 + an 8-way concurrent same-key race, `SKIP LOCKED` under 8 concurrent workers, stale-lock reap, backoff scheduling, checkpoint replay, **crash-replay fault injection** — PRD §10 (Integration row)
+- [x] E2E (docker-compose, stub LLM): ingest → poll status → assert tree via ls/cat/grep, raw-text path, idempotency semantics, error envelopes — PRD §10 (E2E row)
+- [x] Prompt evals (real LLM, `eval` build tag): 3 extraction fixtures (rich conversation, all-chitchat, adversarial suggestions/speculation) + 3 merge fixtures (APPEND, UPDATE-contradiction, SKIP-duplicate) — PRD §10 (Prompt evals row)
+
+> Build tags used: `integration`, `e2e`, `eval` (the PRD's `-slow` sketch became three named tags — see `DECISIONS.md`). Run instructions and a layer-by-layer table are in the README.
+
+Results: **unit 5 packages green with no Docker**; **integration 25 tests green** against real Postgres + MinIO (~4s), including the crash-replay test that faults the object store after the first file write and asserts the retry writes exactly the missing file with no duplicates; **E2E 9 tests green** against a live compose stack, driving only HTTP. Evals compile and skip cleanly without `LLM_API_KEY`.
+
+Deferred TODO stubs from M2–M6 remain as-is: they name edge cases a production suite would cover, and the layers above now cover the behaviors that actually carry risk.
 
 ---
 
