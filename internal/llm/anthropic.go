@@ -87,6 +87,10 @@ func (a *Anthropic) Extract(ctx context.Context, t Transcript, listing TreeListi
 		return nil, fmt.Errorf("extract: %w", err)
 	}
 
+	if err := checkStopReason("extract", resp); err != nil {
+		return nil, err
+	}
+
 	raw := responseText(resp)
 	if strings.TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("extract: empty response")
@@ -134,11 +138,47 @@ func (a *Anthropic) Merge(ctx context.Context, body FileBody, facts []Fact, list
 		return "", fmt.Errorf("merge: %w", err)
 	}
 
+	if err := checkStopReason("merge", resp); err != nil {
+		return "", err
+	}
+
 	merged := strings.TrimSpace(responseText(resp))
 	if merged == "" {
 		return "", fmt.Errorf("merge: empty response")
 	}
 	return FileBody(merged), nil
+}
+
+// checkStopReason turns a non-normal completion into a specific error.
+//
+// Without this, both failure modes degrade into something misleading: a
+// truncated response (max_tokens) reaches the caller as a plausible-looking
+// but incomplete body, and on the merge path the no-loss validator then
+// reports it as "failed validation" — technically true, actively unhelpful
+// when the real cause is the token cap. A refusal returns HTTP 200 with
+// empty content, which would surface as "empty response".
+func checkStopReason(stage string, resp *anthropic.Message) error {
+	switch resp.StopReason {
+	case anthropic.StopReasonRefusal:
+		// StopDetails is only populated for refusals, and its explanation
+		// may be absent — guard both.
+		detail := string(resp.StopDetails.Category)
+		if resp.StopDetails.Explanation != "" {
+			detail += ": " + resp.StopDetails.Explanation
+		}
+		if detail == "" {
+			detail = "no detail provided"
+		}
+		return fmt.Errorf("%s: model refused the request (%s)", stage, detail)
+
+	case anthropic.StopReasonMaxTokens:
+		return fmt.Errorf("%s: response hit the max_tokens cap and is truncated; "+
+			"raise the cap or split the input", stage)
+
+	case anthropic.StopReasonModelContextWindowExceeded:
+		return fmt.Errorf("%s: input exceeded the model context window", stage)
+	}
+	return nil
 }
 
 func responseText(resp *anthropic.Message) string {

@@ -7,8 +7,6 @@ package config
 import (
 	"fmt"
 	"os"
-
-	"engram/internal/llm"
 )
 
 type Config struct {
@@ -42,7 +40,9 @@ func Load() (Config, error) {
 		// without an API key (PRD §3).
 		LLMProvider: getEnv("LLM_PROVIDER", "stub"),
 		LLMAPIKey:   os.Getenv("LLM_API_KEY"),
-		LLMModel:    getEnv("LLM_MODEL", llm.DefaultModel),
+		// Left empty when unset: the provider owns its own default, so
+		// config does not need to import the llm package to know it.
+		LLMModel: os.Getenv("LLM_MODEL"),
 	}
 
 	var missing []string

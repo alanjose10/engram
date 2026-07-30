@@ -24,7 +24,6 @@ import (
 	"engram/internal/worker"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/minio/minio-go/v7"
 )
 
 func main() {
@@ -43,30 +42,26 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, store, provider, err := bootstrap(ctx, cfg, logger)
+	deps, err := bootstrap(ctx, cfg, logger)
 	if err != nil {
 		logger.Error("bootstrap failed", "error", err)
 		os.Exit(1)
 	}
-	defer pool.Close()
+	defer deps.pool.Close()
 
 	switch os.Args[1] {
 	case "api":
-		runAPI(ctx, cfg, logger, pool, store)
+		runAPI(ctx, cfg, logger, deps)
 	case "worker":
-		runWorker(ctx, logger, pool, store, provider, cfg.S3Bucket)
+		runWorker(ctx, logger, deps)
 	case "all":
 		// Wait for the worker to drain before returning, so main's
 		// deferred pool.Close() can't pull the pool out from under a job
 		// that is still mid-flight (the same shutdown-ordering trap the
 		// API server had).
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			runWorker(ctx, logger, pool, store, provider, cfg.S3Bucket)
-		}()
-		runAPI(ctx, cfg, logger, pool, store)
+		wg.Go(func() { runWorker(ctx, logger, deps) })
+		runAPI(ctx, cfg, logger, deps)
 		wg.Wait()
 	default:
 		usage()
@@ -78,20 +73,30 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "usage: app [api|worker|all]")
 }
 
+// deps holds the collaborators every subcommand shares. Constructing them
+// once here (rather than once per entrypoint) means the API and the worker
+// operate on the same store and tree instances.
+type deps struct {
+	pool        *pgxpool.Pool
+	transcripts *transcripts.Store
+	tree        *objectstore.Tree
+	provider    llm.Provider
+}
+
 // bootstrap performs the startup sequence shared by every subcommand:
 // connect + migrate Postgres, connect MinIO + ensure bucket + write the
 // static schema doc (PRD §11).
-func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (*pgxpool.Pool, *minio.Client, llm.Provider, error) {
+func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (deps, error) {
 	pool, err := db.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("connect database: %w", err)
+		return deps{}, fmt.Errorf("connect database: %w", err)
 	}
 	// Every error path below must close pool before returning -- once
 	// db.Connect succeeds it holds live connections that nothing else will
 	// release for us.
 	if err := db.Migrate(ctx, pool); err != nil {
 		pool.Close()
-		return nil, nil, nil, fmt.Errorf("run migrations: %w", err)
+		return deps{}, fmt.Errorf("run migrations: %w", err)
 	}
 	logger.Info("database ready")
 
@@ -103,15 +108,15 @@ func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (*pg
 	})
 	if err != nil {
 		pool.Close()
-		return nil, nil, nil, fmt.Errorf("connect object store: %w", err)
+		return deps{}, fmt.Errorf("connect object store: %w", err)
 	}
 	if err := objectstore.EnsureBucket(ctx, store, cfg.S3Bucket); err != nil {
 		pool.Close()
-		return nil, nil, nil, fmt.Errorf("ensure bucket: %w", err)
+		return deps{}, fmt.Errorf("ensure bucket: %w", err)
 	}
 	if err := objectstore.WriteSchemaDoc(ctx, store, cfg.S3Bucket); err != nil {
 		pool.Close()
-		return nil, nil, nil, fmt.Errorf("write schema doc: %w", err)
+		return deps{}, fmt.Errorf("write schema doc: %w", err)
 	}
 	logger.Info("object store ready", "bucket", cfg.S3Bucket)
 
@@ -124,15 +129,24 @@ func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (*pg
 	})
 	if err != nil {
 		pool.Close()
-		return nil, nil, nil, fmt.Errorf("configure llm provider: %w", err)
+		return deps{}, fmt.Errorf("configure llm provider: %w", err)
 	}
-	logger.Info("llm provider ready", "provider", cfg.LLMProvider, "model", cfg.LLMModel)
+	model := cfg.LLMModel
+	if model == "" {
+		model = llm.DefaultModel
+	}
+	logger.Info("llm provider ready", "provider", cfg.LLMProvider, "model", model)
 
-	return pool, store, provider, nil
+	return deps{
+		pool:        pool,
+		transcripts: transcripts.NewStore(pool),
+		tree:        objectstore.NewTree(store, cfg.S3Bucket),
+		provider:    provider,
+	}, nil
 }
 
-func runAPI(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, store *minio.Client) {
-	srv := httpapi.NewServer(logger, pool, store, cfg.S3Bucket)
+func runAPI(ctx context.Context, cfg config.Config, logger *slog.Logger, d deps) {
+	srv := httpapi.NewServer(logger, d.pool, d.transcripts, d.tree)
 	srv.Addr = cfg.HTTPAddr
 
 	// ListenAndServe returns ErrServerClosed as soon as Shutdown closes the
@@ -163,14 +177,8 @@ func runAPI(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *p
 
 // runWorker runs the background job pipeline (PRD §8) until ctx is
 // cancelled, draining any in-flight job first.
-func runWorker(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool, store *minio.Client, provider llm.Provider, bucket string) {
-	w := worker.New(
-		worker.NewQueue(pool),
-		transcripts.NewStore(pool),
-		objectstore.NewTree(store, bucket),
-		provider,
-		logger,
-	)
+func runWorker(ctx context.Context, logger *slog.Logger, d deps) {
+	w := worker.New(worker.NewQueue(d.pool), d.transcripts, d.tree, d.provider, logger)
 	if err := w.Run(ctx); err != nil {
 		logger.Error("worker error", "error", err)
 	}

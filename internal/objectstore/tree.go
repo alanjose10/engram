@@ -44,6 +44,16 @@ func (t *Tree) List(ctx context.Context) ([]string, error) {
 	return paths, nil
 }
 
+// Ping reports whether the tree's bucket is reachable. It exists so
+// callers that only read and write memory files (the HTTP layer) never
+// need to hold a raw MinIO client just to health-check it.
+func (t *Tree) Ping(ctx context.Context) error {
+	if _, err := t.client.BucketExists(ctx, t.bucket); err != nil {
+		return fmt.Errorf("reach bucket %s: %w", t.bucket, err)
+	}
+	return nil
+}
+
 // Entry is one item in a directory listing.
 type Entry struct {
 	Name      string

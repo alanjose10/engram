@@ -6,6 +6,34 @@ entries under the current milestone's heading (add a new heading when a
 milestone starts). This is a decisions log, not a status tracker — see
 `TASKS.md` for what's done/pending.
 
+**`docs/memory-wiki-prd.md` is deliberately left untouched.** It is the
+record of what was *designed*, not what shipped. Rewriting it to match the
+build would erase the delta — and the delta is the interesting part. Every
+divergence is recorded here instead, and the table immediately below is the
+complete index of them.
+
+---
+
+## PRD deviations — complete index
+
+Every place the implementation departs from `docs/memory-wiki-prd.md`, with
+a pointer to the full reasoning. Nothing here is accidental drift; each row
+was a decision.
+
+| PRD says | We shipped | Why (detail below) |
+|---|---|---|
+| §6 DDL: job status `'done'` | `'completed'` | §4 prose already said `completed`; matching them removes a translation layer entirely — M1 |
+| §4: `?offset=&limit=` pagination | `?after=&limit=` cursor | `OFFSET` scans-and-discards; the `(transcript_id, seq)` PK makes keyset free — M1 |
+| §4: `payload_hash` over the body | Hash over a **canonicalized** body | Reordered JSON keys otherwise 409 a legitimate retry — M1 |
+| §3: "temperature 0" | No sampling params at all | `temperature`/`top_p`/`top_k` are **removed on current Claude models and return 400** — structured outputs give determinism instead — M3 |
+| §3: `anthropic` **and** `openai` providers | Anthropic only | Same interface; mechanical rather than instructive. Explicit not-implemented error, not a silent fallback — M3 |
+| §8: no-loss = "every marker **present**" | Marker **occurrence counts** must not decrease | Set membership is too weak: files hold several facts per transcript sharing one marker, so deleting one stays invisible — M5 |
+| §8: `attempts + 1` on failure | Increment at **claim** time | Also bounds a crash loop, which the failure-path-only version cannot — M5 |
+| §9: events slug `yyyy-mm-topic` | Missing date prefix is **repaired** from `occurred_at` | "Never drop a memorable fact" beats rejecting on a formatting technicality — M5 |
+| §7: `_schema.md` reserved | Reserved for **writes**, fully readable | §7 also says it "is itself greppable" — the two clauses are about different verbs — M6 |
+| §10: one `-slow` flag | Three tags: `integration`, `e2e`, `eval` | Different prerequisites (Docker / running stack / paid API key) — M7 |
+| §11: `WORKER_CONCURRENCY`, retry/backoff env vars | Not configurable | Serial is the designed posture; backoff/attempts are constants. **Open item — see M8** |
+
 ---
 
 ## M0 — Scaffolding
@@ -410,6 +438,62 @@ reverted while implementing the `HashPayload` fix.
   emits compact JSON. Fixed by asserting on parsed structures instead of
   raw substrings — brittle string matching on a serialized shape is exactly
   the wrong thing to assert in a black-box test.
+
+---
+
+## M8 — Review & Polish
+
+A full read-through of the finished system, findings triaged before any
+edits. The interesting ones:
+
+- **The provider ignored `stop_reason` entirely.** Two failure modes were
+  reachable and both reported the wrong cause. A merge whose rewritten body
+  exceeded `max_tokens` came back **truncated**; the no-loss validator then
+  caught it (dropped markers) and logged "failed validation" — technically
+  true, but it points at the merge model when the real cause is the token
+  cap. A refusal returns HTTP 200 with empty content, which surfaced as
+  "empty response". Both now produce specific errors. Worth noting the
+  system degraded *safely* in both cases — the invariant did its job — it
+  just described the failure wrongly, which is its own kind of bug.
+- **grep over-reported `truncated` on an exact boundary.** Exactly 100
+  matches with nothing left still set `truncated: true`, sending a client
+  after a page that doesn't exist. Fixed by fetching one past the cap so a
+  full page is distinguishable from a genuinely truncated one.
+- **`files_scanned` counted files it skipped.** Incremented before the
+  read, so an unreadable file inflated the number. Now counted after a
+  successful scan.
+- **`config` imported `llm`.** A low-level package depending on a domain
+  package, purely to read one default constant. Since `NewAnthropic`
+  already defaults an empty model, the import bought nothing and inverted
+  the dependency direction — removed, with `main` resolving the default for
+  its log line.
+- **`transcripts.Store` and `objectstore.Tree` were constructed twice** —
+  once in `NewServer`, once in `main` for the worker. Two things to keep in
+  sync for no benefit. `bootstrap` now returns a `deps` struct that both
+  entrypoints share, and `NewServer` takes its collaborators as arguments.
+- **`Server` held a raw `minio.Client` + bucket solely for healthz.**
+  Everything else went through `tree`. Added `Tree.Ping` and dropped both
+  fields; the HTTP layer no longer knows the object store is MinIO.
+- **Request logging existed only for failures.** A successful request left
+  no trace, making "did that call even arrive?" unanswerable. Added a
+  middleware logging method/path/status/duration, with `/healthz` at debug
+  so a 2-second compose probe doesn't bury real traffic.
+- **`.dockerignore` was missing**, so `.git` and `docs/` shipped to the
+  daemon on every build and any doc edit busted the layer cache. Note it
+  deliberately does *not* exclude `*.md` wholesale —
+  `internal/objectstore/schema.md` is `go:embed`ed and excluding it would
+  break the build. That trap is called out in the file itself.
+- **The container ran as root.** Now runs as an unprivileged user; the
+  process only makes outbound connections and reads its own binary.
+- **README had no API reference.** The biggest documentation gap: a
+  reviewer had to read a 430-line PRD to learn the endpoints. Added an API
+  section with worked examples, an architecture sketch, a package table,
+  and an explicit "deliberately not implemented" table so the cuts read as
+  decisions rather than oversights.
+
+Deferred by agreement, to discuss: the stale-lock branch's missing index,
+the unimplemented §11 config knobs, and CI. Tracked as open items in
+`TASKS.md`.
 
 ---
 

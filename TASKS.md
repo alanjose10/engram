@@ -164,4 +164,21 @@ Deferred TODO stubs from M2–M6 remain as-is: they name edge cases a production
 **Depends on:** everything above.
 
 - [x] README with one-command run instructions — PRD §11
-- [ ] Verify `docker compose up` is the actual single command end-to-end (fresh checkout, no cached images/volumes)
+- [x] Full-system review; findings triaged before any edits (see `DECISIONS.md` → M8)
+- [x] Correctness: `stop_reason` handling (truncation + refusal), grep `truncated` boundary, `files_scanned` miscount
+- [x] Structure: dropped `config`→`llm` import, shared `deps` (no duplicate store/tree construction), `Tree.Ping` (HTTP layer no longer holds a MinIO client), healthz through `writeJSON`
+- [x] Ops: `.dockerignore`, non-root container, request-logging middleware
+- [x] Docs: README gains an API reference, architecture sketch, package table, and a "deliberately not implemented" table; **all PRD deviations indexed in one table at the top of `DECISIONS.md`**
+- [x] Verify `docker compose up` is the actual single command end-to-end (fresh checkout, no cached images/volumes)
+
+Fresh-checkout verification: materialized a clean tree from `git ls-files` into a temp dir, removed the cached images, and ran one `docker compose up --build`. **Builds and boots in ~15s**, `/healthz` green, full loop (ingest → pipeline → grep) works, container confirmed running as uid 10001, request logging emitting one line per request with `/healthz` correctly suppressed at info level.
+
+> The first fresh-checkout attempt **failed to build** — `middleware.go` and `.dockerignore` were still untracked, so they weren't in the simulated clone. Not an app bug, but exactly the class of "works on my machine" the check exists to catch: anything not committed does not exist for a reviewer.
+
+Suites after polish: unit green · integration 25 green (5.1s) · E2E 9 green (9.6s, `-count=1`).
+
+### Open items (deferred by agreement — to discuss)
+
+- **Missing index on the stale-lock claim branch.** `idx_jobs_pending` is partial on `status='pending'`; the reaper's `status='processing' AND locked_at < …` branch has no index. Irrelevant at current scale, but the PRD claims the queue holds to thousands of jobs/sec.
+- **PRD §11 config knobs not implemented.** `WORKER_CONCURRENCY` and retry/backoff settings aren't configurable; serial is the designed posture and backoff/`max_attempts` are constants. Decide: implement, or state the omission explicitly.
+- **No CI.** With three build-tagged suites, a bare `go test ./...` silently skips integration/e2e/eval, so "tests pass" is ambiguous without a documented matrix.

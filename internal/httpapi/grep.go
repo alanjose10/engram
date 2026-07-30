@@ -50,18 +50,24 @@ func (s *Server) handleGrep(w http.ResponseWriter, r *http.Request) {
 		if prefix != "" && !strings.HasPrefix(path, prefix) {
 			continue
 		}
-		resp.FilesScanned++
 
-		matches, err := s.grepFile(r.Context(), path, matcher, maxGrepMatches-len(resp.Matches))
+		// Fetch one past the cap so a full page can be distinguished from a
+		// genuinely truncated one: exactly maxGrepMatches hits with nothing
+		// left would otherwise report truncated:true and send a client
+		// chasing a page that doesn't exist.
+		matches, err := s.grepFile(r.Context(), path, matcher, maxGrepMatches+1-len(resp.Matches))
 		if err != nil {
 			// One malformed or unreadable file shouldn't fail the whole
-			// search — skip it and keep scanning.
+			// search — skip it and keep scanning. It is not counted as
+			// scanned, since nothing in it was actually searched.
 			s.logger.Warn("grep: skipping file", "path", path, "error", err)
 			continue
 		}
+		resp.FilesScanned++
 		resp.Matches = append(resp.Matches, matches...)
 
-		if len(resp.Matches) >= maxGrepMatches {
+		if len(resp.Matches) > maxGrepMatches {
+			resp.Matches = resp.Matches[:maxGrepMatches]
 			resp.Truncated = true
 			break
 		}

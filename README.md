@@ -4,8 +4,48 @@ A service that ingests conversation transcripts, extracts durable memories
 with an LLM, stores them as a navigable file tree in object storage, and
 exposes unix-style read operations (`ls`, `cat`, `grep`) over REST.
 
-See `docs/memory-wiki-prd.md` for the full design, and `TASKS.md` for
-build progress.
+**Documentation map**
+
+| File | What it is |
+|---|---|
+| `docs/memory-wiki-prd.md` | The original design spec. Kept **as written** — it is the record of what was designed, not what shipped. |
+| `DECISIONS.md` | Why the code looks the way it does, including **every deliberate deviation from the PRD** and the reasoning. Read this alongside the PRD. |
+| `TASKS.md` | Milestone-by-milestone build status. |
+
+## How it works
+
+```
+POST /transcripts ──► Postgres (transcripts, messages, jobs)
+                            │
+                     Worker claims a job (SELECT … FOR UPDATE SKIP LOCKED)
+                            │
+                  1. Extract (LLM)  ──► checkpoint to jobs.extraction_result
+                            │
+                  2. Route (pure code, no LLM) ──► facts grouped by target file
+                            │
+                  3. Apply per file: ledger check → fresh-render / events-append
+                     / merge (LLM) → validate invariants → PUT
+                            │
+                        MinIO (the memory tree)
+                            ▲
+GET /memories/… (ls · cat · grep) ───┘
+```
+
+Two ideas carry most of the design:
+
+- **Transcripts are the system of record.** The memory tree is derived, so it can be rebuilt from transcripts if prompts or schema improve.
+- **Reliability comes from checkpoints, not transactions across systems.** An extraction checkpoint plus a per-file `source_transcripts` ledger means a crash anywhere resumes with exactly the missing work — no duplicate facts, no lost ones.
+
+Package layout:
+
+| Package | Responsibility |
+|---|---|
+| `internal/transcripts` | Ingest domain: request validation, idempotency hashing, Postgres store. No `net/http`. |
+| `internal/memtree` | Memory-file format: path/slug rules, front-matter, provenance markers, fresh-file rendering. Pure. |
+| `internal/llm` | `Extractor`/`Merger` interfaces, the §9 prompts, fact validation, and providers (`stub`, `anthropic`). |
+| `internal/worker` | The pipeline: job queue, routing, apply, merge invariants. |
+| `internal/objectstore` | MinIO wrapper + the memory tree's read/write surface. |
+| `internal/httpapi` | HTTP handlers only — a thin adapter over the packages above. |
 
 ## Run it (Docker, one command)
 
@@ -62,6 +102,62 @@ go run ./cmd/app api
 go run ./cmd/app worker
 ```
 
+## API
+
+All errors share one envelope: `{"error": {"code": "...", "message": "...", "field": "..."}}` (`field` omitted when not applicable). `422` validation · `404` not found · `409` conflict.
+
+### Ingest
+
+**`POST /transcripts`** — structured messages, or `{"text": "..."}` shorthand for pasted notes.
+
+```bash
+curl -X POST localhost:8080/transcripts -d '{
+  "conversation_id": "conv_8f2a",
+  "occurred_at": "2026-07-14T18:30:00Z",
+  "messages": [
+    {"seq": 1, "role": "user", "content": "Moving to Berlin in September for a job at Acme"},
+    {"seq": 2, "role": "assistant", "content": "Congrats!"}
+  ],
+  "metadata": {"source": "claude"}
+}'
+# 201 {"id":"tr_01KY…","status":"pending","created_at":"2026-07-29T…"}
+```
+
+Send an `Idempotency-Key` header to make retries safe: same key + same payload replays the original (`200`); same key + different payload is a `409`. The hash is computed over a *canonicalized* body, so reordered JSON keys still replay rather than conflict.
+
+Limits: body ≤ 256 KB, per-message content ≤ 100 KB, metadata ≤ 16 KB, `seq` values unique.
+
+**`GET /transcripts/{id}`** — envelope plus job-derived `status` (`pending` · `processing` · `completed` · `completed_with_warnings` · `failed`) and `memory_files_written`. Add `?include_messages=true` to inline messages.
+
+**`GET /transcripts/{id}/messages?after=&limit=`** — cursor-paginated by `seq`. Returns `next_cursor` / `has_more` / `total`. (Cursor, not offset — see `DECISIONS.md`.)
+
+**`POST /transcripts/{id}/retry`** — resets a `failed` job to `pending`. `409 job_not_failed` if it isn't failed.
+
+### Read the memory tree
+
+**`GET /memories/{path...}`** — one route, unix-flavored: a directory lists, a file cats.
+
+```bash
+curl localhost:8080/memories/                      # ls the root
+curl localhost:8080/memories/people                 # ls a category
+curl localhost:8080/memories/people/willow.md       # cat (text/markdown)
+```
+
+`cat` strips front-matter and provenance markers by default — **this stripped view is the canonical line-number space that grep agrees with**. Options: `?provenance=true` keeps the `^tr_… @date` markers (not line-number-stable); `?format=json` (or `Accept: application/json`) returns `{path, updated_at, source_transcripts, content}`. `?recursive=true` on a directory walks the subtree.
+
+**`GET /memories/grep?q=&path=&ignore_case=&regex=`** — substring by default; `regex=true` opts into RE2 (invalid pattern → `422 invalid_regex`). `path=` scopes to a subtree. Capped at 100 matches with `truncated`. An empty result is `200` with `matches: []`, never a `404`.
+
+```bash
+curl 'localhost:8080/memories/grep?q=berlin&ignore_case=true'
+# {"query":"berlin","matches":[{"file":"projects/berlin-move.md","line_number":3,
+#   "line":"- Moving to Berlin in September 2026","updated_at":"…"}],
+#  "files_scanned":6,"truncated":false}
+```
+
+Because grep reports line numbers in the same space `cat` renders, `grep` → `cat` → jump-to-line lines up.
+
+**`GET /healthz`** — DB + object-store reachability. `200` or `503`.
+
 ## Configuration
 
 All configuration is via environment variables (see `.env.example` and
@@ -104,6 +200,21 @@ ENGRAM_BASE_URL=http://localhost:18080 go test -tags e2e ./internal/e2e/
 ```
 
 The evals are deliberately excluded from CI-on-every-commit: they cost money and are non-deterministic. A failure there means the *prompt* regressed — read the logged facts before changing code.
+
+## Deliberately not implemented
+
+Cuts made on purpose, each with a known upgrade path. Listed so their absence reads as a decision rather than an oversight — the reasoning is in `DECISIONS.md`, the upgrade paths in PRD §12.
+
+| Not implemented | Why, and what it would take |
+|---|---|
+| **Auth / multi-tenancy** | Single-user by design. Extension point is a `users/{id}/` prefix in the object store plus user scoping in the schema. |
+| **Worker concurrency > 1** | Serial processing is the *designed* posture, not a limitation: one job at a time makes concurrent read-modify-write on a memory file impossible, which is why no compare-and-swap is needed. Scaling out first requires conditional PUTs (`If-Match` / `If-None-Match`). |
+| **OpenAI provider** | Satisfies the same two-method interface as the Anthropic one, so building it is mechanical rather than instructive. `internal/llm/provider.go` returns an explicit not-implemented error rather than failing obscurely. |
+| **Chunked / streaming ingestion** | Body caps (256 KB) are set by what one extraction call can swallow. The designed path is `POST /transcripts` → `POST /:id/messages` → `POST /:id/finalize`. |
+| **Grep indexing** | List + download + scan is fine for hundreds of files. Beyond that, index contents on write into Postgres full-text behind the same endpoint. |
+| **Prompt caching** | The natural static-prefix split is blocked by `{occurred_at}` being interpolated mid-instructions; restructuring changes the prompt, so it needs an eval run first. TODO in `internal/llm/prompts.go`. |
+| **MCP server** | `memory_ls` / `memory_cat` / `memory_grep` as MCP tools is the natural next step — the read API is already shaped for it, and `_schema.md` makes the tree self-describing to any agent that mounts it. |
+| **Memory hygiene over time** | No size-triggered file splits, promotion of `knowledge/` topics into `projects/`, lint pass, or stale-fact pruning. |
 
 ## Development
 

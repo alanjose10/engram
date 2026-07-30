@@ -8,7 +8,6 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/minio/minio-go/v7"
 
 	"engram/internal/objectstore"
 	"engram/internal/transcripts"
@@ -17,20 +16,20 @@ import (
 type Server struct {
 	logger      *slog.Logger
 	pool        *pgxpool.Pool
-	store       *minio.Client
-	bucket      string
 	transcripts *transcripts.Store
 	tree        *objectstore.Tree
 }
 
-func NewServer(logger *slog.Logger, pool *pgxpool.Pool, store *minio.Client, bucket string) *http.Server {
+// NewServer wires the HTTP routes. Its collaborators are injected rather
+// than constructed here so the API and the worker share one instance of
+// each — building them in both places meant two constructions to keep in
+// sync for no benefit.
+func NewServer(logger *slog.Logger, pool *pgxpool.Pool, store *transcripts.Store, tree *objectstore.Tree) *http.Server {
 	s := &Server{
 		logger:      logger,
 		pool:        pool,
-		store:       store,
-		bucket:      bucket,
-		transcripts: transcripts.NewStore(pool),
-		tree:        objectstore.NewTree(store, bucket),
+		transcripts: store,
+		tree:        tree,
 	}
 
 	mux := http.NewServeMux()
@@ -47,5 +46,5 @@ func NewServer(logger *slog.Logger, pool *pgxpool.Pool, store *minio.Client, buc
 	mux.HandleFunc("GET /memories/grep", s.handleGrep)
 	mux.HandleFunc("GET /memories/{path...}", s.handleMemories)
 
-	return &http.Server{Handler: mux}
+	return &http.Server{Handler: requestLogger(logger, mux)}
 }

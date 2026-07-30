@@ -1,0 +1,19 @@
+# Keep the build context to what the binary actually needs. Without this,
+# .git and docs/ ship to the daemon on every build and any doc edit busts
+# the layer cache.
+#
+# Note: *.md is deliberately NOT excluded wholesale — internal/objectstore/
+# schema.md is go:embed'ed into the binary, so excluding it would break the
+# build.
+.git
+.github
+.env
+docs/
+README.md
+TASKS.md
+DECISIONS.md
+CLAUDE.md
+
+# Local build artifacts
+/bin/
+/app

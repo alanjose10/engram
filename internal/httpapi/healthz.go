@@ -1,16 +1,12 @@
 package httpapi
 
-import (
-	"encoding/json"
-	"net/http"
-)
+import "net/http"
 
 type healthStatus struct {
 	Status string            `json:"status"`
 	Checks map[string]string `json:"checks"`
 }
 
-// TODO: Use writeJSON helper
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	checks := map[string]string{}
@@ -23,18 +19,18 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		checks["database"] = "ok"
 	}
 
-	if _, err := s.store.BucketExists(ctx, s.bucket); err != nil {
+	if err := s.tree.Ping(ctx); err != nil {
 		checks["object_store"] = err.Error()
 		healthy = false
 	} else {
 		checks["object_store"] = "ok"
 	}
 
-	status := healthStatus{Checks: checks, Status: "ok"}
-	w.Header().Set("Content-Type", "application/json")
+	status := http.StatusOK
+	body := healthStatus{Status: "ok", Checks: checks}
 	if !healthy {
-		status.Status = "unhealthy"
-		w.WriteHeader(http.StatusServiceUnavailable)
+		status = http.StatusServiceUnavailable
+		body.Status = "unhealthy"
 	}
-	json.NewEncoder(w).Encode(status)
+	writeJSON(w, status, body)
 }
