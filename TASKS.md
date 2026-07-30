@@ -177,6 +177,8 @@ Fresh-checkout verification: materialized a clean tree from `git ls-files` into 
 
 Suites after polish: unit green · integration 25 green (5.1s) · E2E 9 green (9.6s, `-count=1`).
 
+Scale characterized in the README (`## Scale`), with grep **measured** rather than estimated via `TestGrepScalingCurve`: ~0.32 ms/file, cleanly linear, comfortable to ~2,500 files. The measurement corrected my own estimate by ~5× and reordered the scaling risks — details in `DECISIONS.md`.
+
 ### Open items (deferred by agreement — to discuss)
 
 - **Missing index on the stale-lock claim branch.** `idx_jobs_pending` is partial on `status='pending'`; the reaper's `status='processing' AND locked_at < …` branch has no index. Irrelevant at current scale, but the PRD claims the queue holds to thousands of jobs/sec.

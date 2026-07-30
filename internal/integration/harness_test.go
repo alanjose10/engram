@@ -10,7 +10,9 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -73,4 +75,10 @@ func startMinio(t *testing.T) *objectstore.Tree {
 	require.NoError(t, objectstore.EnsureBucket(ctx, client, bucket))
 
 	return objectstore.NewTree(client, bucket)
+}
+
+// decodeJSON is a small helper so tests can assert on parsed responses
+// rather than raw bytes.
+func decodeJSON(r io.Reader, v any) error {
+	return json.NewDecoder(r).Decode(v)
 }

@@ -211,10 +211,54 @@ Cuts made on purpose, each with a known upgrade path. Listed so their absence re
 | **Worker concurrency > 1** | Serial processing is the *designed* posture, not a limitation: one job at a time makes concurrent read-modify-write on a memory file impossible, which is why no compare-and-swap is needed. Scaling out first requires conditional PUTs (`If-Match` / `If-None-Match`). |
 | **OpenAI provider** | Satisfies the same two-method interface as the Anthropic one, so building it is mechanical rather than instructive. `internal/llm/provider.go` returns an explicit not-implemented error rather than failing obscurely. |
 | **Chunked / streaming ingestion** | Body caps (256 KB) are set by what one extraction call can swallow. The designed path is `POST /transcripts` → `POST /:id/messages` → `POST /:id/finalize`. |
-| **Grep indexing** | List + download + scan is fine for hundreds of files. Beyond that, index contents on write into Postgres full-text behind the same endpoint. |
+| **Grep indexing** | List + download + scan is O(files) per request. Measured comfortable to ~2,500 files (see [Scale](#scale)); beyond that, index contents on write into Postgres full-text behind the same endpoint. |
 | **Prompt caching** | The natural static-prefix split is blocked by `{occurred_at}` being interpolated mid-instructions; restructuring changes the prompt, so it needs an eval run first. TODO in `internal/llm/prompts.go`. |
 | **MCP server** | `memory_ls` / `memory_cat` / `memory_grep` as MCP tools is the natural next step — the read API is already shaped for it, and `_schema.md` makes the tree self-describing to any agent that mounts it. |
 | **Memory hygiene over time** | No size-triggered file splits, promotion of `knowledge/` topics into `projects/`, lint pass, or stale-fact pruning. |
+
+## Scale
+
+Where this design runs out, in the order it actually runs out — so the limits read as known rather than discovered later.
+
+### 1. Worker throughput — the dominant constraint
+
+The worker is serial by design (see the concurrency row above), so throughput is LLM-latency-bound. One transcript costs **1 extraction call + one merge call per target file**; a transcript touching three files is four sequential model calls.
+
+At an estimated 5–20 s per call that is **roughly 30–60 s per transcript → ~1,500–3,000/day**. Everything else has orders of magnitude of headroom against this: the Postgres queue claims about one job per 30 s against a design that sustains thousands per second.
+
+Ingest is ~1000× faster than processing — `POST /transcripts` is a single batched transaction. That is what the queue is for, and bursts absorb fine, but sustained ingest above worker throughput just grows the `jobs` table.
+
+> These per-call latencies are estimates, not measurements. The stub provider runs the pipeline in milliseconds, which tells you nothing about production.
+
+### 2. Tree listing in prompts — the first cost cliff
+
+The full tree listing is sent on **every extraction and every merge** (so extraction reuses existing slugs, and merge can cross-link). At ~30 bytes per path that is ~4k tokens at 1,000 files, ~16k at 2,000, ~40k at 5,000 — multiplied by roughly four calls per job. This becomes expensive before anything becomes slow.
+
+### 3. grep — measured, not estimated
+
+`TestGrepScalingCurve` (integration tag) seeds a real MinIO bucket and times queries. Local MinIO, sequential `GET` per file:
+
+| Files | Full scan (miss) | Capped scan (hit) |
+|---:|---:|---:|
+| 100 | 32 ms | 35 ms |
+| 500 | 156 ms | 156 ms |
+| 1,000 | 313 ms | 312 ms |
+| 2,500 | 771 ms | 332 ms |
+| 5,000 | 1,619 ms | 444 ms |
+
+Cleanly linear at **~0.32 ms/file** — 50× the files for 50.6× the time, so there is no hidden quadratic term.
+
+The two columns diverge past 1,000 files because the 100-match cap makes a *matching* query stop early: it decouples from tree size entirely. A query that **misses** pays the full O(files) cost, so misses set the practical ceiling — comfortable to ~2,500 files, usable to ~5,000.
+
+Caveats: loopback MinIO with small objects. A remote S3 endpoint adds per-file RTT to a sequential scan and could easily 3–10× the per-file cost, and concurrent greps multiply object-store load linearly.
+
+### 4. `source_transcripts` ledger growth
+
+The per-file ledger is append-only and unbounded — ~31 bytes per entry, so ~31 KB of front-matter at 1,000 entries on a hot file. It costs storage and parse time but **not tokens**, because front-matter is stripped before the merge prompt ever sees the body. The documented fix is a `file_transcripts` table.
+
+### How big does the tree actually get?
+
+Sub-linearly with transcripts, since facts merge into existing files. For one heavily-used person over a year: a few dozen people, a few dozen projects, a couple hundred knowledge topics, 12–50 event files — **roughly 200–500 files**. That sits comfortably inside every limit above, which is not a coincidence: the caps (256 KB bodies, 100-match grep, serial worker) were sized for single-user scope.
 
 ## Development
 

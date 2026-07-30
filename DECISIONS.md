@@ -495,6 +495,37 @@ Deferred by agreement, to discuss: the stale-lock branch's missing index,
 the unimplemented §11 config knobs, and CI. Tracked as open items in
 `TASKS.md`.
 
+### Measuring grep instead of asserting about it
+
+PRD §5 says list-and-scan is "fine at this scale" without saying where that
+scale ends, so `TestGrepScalingCurve` puts a number on it: seed a real
+MinIO bucket at 100 / 500 / 1k / 2.5k / 5k files and time both a matching
+and a non-matching query. Results are in the README's Scale section.
+
+Three things came out of it worth recording:
+
+- **My estimate was wrong by ~5×, in the safe direction.** I predicted 2–5s
+  at 1,000 files and "unusable beyond 5,000"; actual is **313 ms** and
+  **1.6 s**. I had over-weighted per-file round trips — a small object over
+  loopback is far cheaper than I credited. A reminder that "obviously
+  O(n), therefore slow" is a claim about a constant factor nobody had
+  measured.
+- **The 100-match cap decouples matching queries from tree size.** Past
+  1,000 files the hit and miss columns diverge sharply (444 ms vs 1,619 ms
+  at 5,000) because the early `break` stops the scan. So the practical
+  ceiling is set by *misses*, which are common in real use (typos, probing
+  for a fact that isn't there) — the number to quote is the miss column,
+  not the friendlier one.
+- **It reorders the scaling risks.** grep drops from second to third place;
+  the tree listing shipped in every extraction and merge prompt is the
+  first thing that actually hurts, and it hurts on cost rather than
+  latency. That is the one I would fix first if the tree grew, which is
+  not where I would have looked without the measurement.
+
+The test asserts only that a full scan stays under a generous ceiling, so
+it fails loudly if grep ever becomes accidentally quadratic, without being
+brittle about absolute timings on different hardware.
+
 ---
 
 ## Cross-cutting
