@@ -1,0 +1,10 @@
+{
+  "user_id": "marcus",
+  "occurred_at": "2026-07-20T09:00:00Z",
+  "messages": [
+    {"seq": 1, "role": "user", "content": "I am training for my first marathon in Chicago this October, currently running about 40 miles a week."},
+    {"seq": 2, "role": "assistant", "content": "That is a solid base. Good luck!"},
+    {"seq": 3, "role": "user", "content": "I am a backend engineer on the payments team at Northwind, mostly working in Go."},
+    {"seq": 4, "role": "user", "content": "My partner Elena and I are looking at moving to Portland next spring."}
+  ]
+}

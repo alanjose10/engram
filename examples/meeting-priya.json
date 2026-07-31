@@ -1,0 +1,12 @@
+{
+  "user_id": "priya",
+  "self_role": "Priya",
+  "occurred_at": "2026-07-21T14:00:00Z",
+  "messages": [
+    {"seq": 1, "role": "Priya", "content": "I think we should launch the retrofit inspection phase in September, before the weather turns."},
+    {"seq": 2, "role": "Marcus", "content": "I am fine with that. On my end, I am taking two weeks off in October to run the Chicago marathon, so plan around that."},
+    {"seq": 3, "role": "Priya", "content": "Noted. I will also be out the first week of September, I am taking my cat Biscuit to a new vet for a checkup."},
+    {"seq": 4, "role": "Marcus", "content": "Sounds good. I will draft the inspection checklist this week."},
+    {"seq": 5, "role": "Priya", "content": "Great, and lets go with your checklist draft as the starting point, that works for me."}
+  ]
+}

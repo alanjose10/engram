@@ -1,0 +1,10 @@
+{
+  "user_id": "alice-thirdparty-check",
+  "self_role": "Alice",
+  "occurred_at": "2026-07-31T16:00:00Z",
+  "messages": [
+    {"seq": 1, "role": "Alice", "content": "Hey Bob, hows the apartment hunt going?"},
+    {"seq": 2, "role": "Bob", "content": "Actually its done, I am moving to New York! Also my birthday is next week, right before the move, so it is going to be a busy one."},
+    {"seq": 3, "role": "Alice", "content": "Wow, congrats on both! Lets grab dinner before you go."}
+  ]
+}
