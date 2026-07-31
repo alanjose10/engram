@@ -211,6 +211,104 @@ func TestEval_MultiPartySelfNameNotGenericUser(t *testing.T) {
 	})
 }
 
+// Fixture 5: third-party proposal vs. self-disclosure (M12, DECISIONS.md).
+// Chris shares a genuine personal fact (his promotion) AND makes a
+// proposal Alice doesn't adopt (switching to Linear). Only the former is
+// "a fact Chris shared about himself" (EXTRACT); the latter stays an
+// unadopted suggestion (DO NOT EXTRACT) regardless of who made it. Before
+// the fix, the EXTRACT wording was broad enough that the model recorded
+// the declined proposal as a fact about Chris too, fragmenting the same
+// decision across two files with no cross-link.
+func TestEval_ThirdPartyProposalNotRecordedAsTheirOwnFact(t *testing.T) {
+	provider := evalProvider(t)
+	occurredAt := time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC)
+
+	facts, err := provider.Extract(context.Background(), evalTranscriptWithSelfName(occurredAt, "Alice",
+		Message{Role: "Alice", Content: "Hey Chris, congrats on the new role by the way."},
+		Message{Role: "Chris", Content: "Thanks! Yeah, I got promoted to team lead on the platform team last week."},
+		Message{Role: "Chris", Content: "Also, I think we should switch our project tracker to Linear, it would really help."},
+		Message{Role: "Alice", Content: "No, lets stick with our current tracker for now, I dont want the team losing time to a tool migration mid-sprint."},
+	), nil)
+	require.NoError(t, err)
+	logFacts(t, facts)
+
+	t.Run("captures Chris's own genuine disclosure, attributed to him", func(t *testing.T) {
+		require.True(t, factsMention(facts, "Chris"), "Chris's promotion must be attributed to him by name")
+		require.True(t, factsMention(facts, "team lead", "platform team"))
+	})
+	t.Run("does not record Chris's unadopted proposal as a fact about him", func(t *testing.T) {
+		for _, f := range facts {
+			if containsAny(f.Fact, "Chris") && containsAny(f.Fact, "Linear") {
+				t.Fatalf("fact attributes the declined Linear proposal to Chris, not just Alice's decision: %q", f.Fact)
+			}
+		}
+	})
+	t.Run("still records Alice's own decision to decline, with her reason", func(t *testing.T) {
+		require.True(t, factsMention(facts, "Alice"))
+		require.True(t, factsMention(facts, "tracker"),
+			"Alice's decision not to switch tools, and her reason, should still be captured")
+	})
+}
+
+// Fixture 6: no redundant implied facts (M12, DECISIONS.md). A single
+// statement that already names the workplace shouldn't split into two
+// overlapping facts (the promotion, and a separate "works at X" line
+// that adds nothing the promotion didn't already say).
+func TestEval_NoRedundantImpliedFacts(t *testing.T) {
+	provider := evalProvider(t)
+	occurredAt := time.Date(2026, 7, 31, 0, 0, 0, 0, time.UTC)
+
+	facts, err := provider.Extract(context.Background(), evalTranscript(occurredAt,
+		Message{Role: "user", Content: "I got promoted to senior engineering manager at Vantage Robotics."},
+	), nil)
+	require.NoError(t, err)
+	logFacts(t, facts)
+
+	t.Run("captures the promotion", func(t *testing.T) {
+		require.True(t, factsMention(facts, "promoted", "senior engineering manager"))
+	})
+	t.Run("does not split into a redundant separate 'works at' fact", func(t *testing.T) {
+		mentions := 0
+		for _, f := range facts {
+			if containsAny(f.Fact, "Vantage Robotics") {
+				mentions++
+			}
+		}
+		require.LessOrEqual(t, mentions, 1,
+			"the company should appear in exactly one fact (the promotion), not also a separate redundant 'works at' line: %+v", facts)
+	})
+}
+
+// Fixture 7: evolving commitment routes to projects, not events (M12,
+// DECISIONS.md). events/ is append-only in code with no merge/dedup
+// pass, so an evolving personal commitment (training for a race) that
+// gets miscategorized as an events fact produces duplicate lines across
+// separate ingestions instead of one updated line -- observed for real
+// with a marathon-training fact ingested twice under different
+// transcripts.
+func TestEval_EvolvingCommitmentRoutesToProjectsNotEvents(t *testing.T) {
+	provider := evalProvider(t)
+	occurredAt := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
+
+	facts, err := provider.Extract(context.Background(), evalTranscript(occurredAt,
+		Message{Role: "user", Content: "I am training for my first marathon in Chicago this October, currently running about 40 miles a week."},
+	), nil)
+	require.NoError(t, err)
+	logFacts(t, facts)
+
+	t.Run("captures the marathon training", func(t *testing.T) {
+		require.True(t, factsMention(facts, "marathon"))
+	})
+	t.Run("categorizes it as an evolving project, not a one-time event", func(t *testing.T) {
+		for _, f := range facts {
+			if containsAny(f.Fact, "marathon") {
+				require.Equal(t, "projects", f.Category,
+					"an evolving training commitment should route to projects (mergeable), not events (append-only, no dedup): %+v", f)
+			}
+		}
+	})
+}
+
 // Merge eval 1 — APPEND: a genuinely new fact is added without disturbing
 // existing lines.
 func TestEval_MergeAppendsNewFact(t *testing.T) {

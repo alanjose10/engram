@@ -38,6 +38,8 @@ was a decision.
 | §12.1: "single user, one tree" | Multi-user; one tree per user under `users/{id}/` | Implements the extension point §12 itself already named, not general multi-tenancy or auth (`user_id` stays trusted/client-supplied) — M9 |
 | §9: extraction prompt reproduced verbatim | `EXTRACT`/`DO NOT EXTRACT` bullets reworded | The PRD's two-party framing (only "the assistant's" statements are excluded) breaks down once real third-party human speakers stop being flattened to a literal `"assistant"` role — their own facts either got dropped or merged into the account owner's tree with no attribution. Re-run through the eval suite with no regressions — M10 |
 | (extends M10) self relabeled to `"user"` | Self keeps their own name too; a data-only identity annotation tells the model who "the user" is | Relabeling self had the same problem M10 fixed for third parties, the other side of it: every fact about the account owner came out as "User" instead of their real name. Fixed without touching instructional text — annotation lives in the `{transcript}` data slot, so the default two-party/text-shorthand prompt output stays byte-identical — M11 |
+| (extends M10) "facts a speaker shares about themselves" EXTRACT bullet; terse "implied by a stronger fact" bullet | EXTRACT bullet narrowed to exclude proposals/suggestions; DO NOT EXTRACT's proposal bullet states it applies "no matter who is proposing"; "implied by a stronger fact" gained a worked example | Found by reading real output, not by inspection: a third party's declined proposal was getting recorded as a fact about *them*, fragmenting one decision across two unlinked files; unrelated redundant facts (e.g. "works at X" once a promotion "at X" was already captured) were landing in fresh profile files with no dedup pass to catch them. Re-run through the eval suite (2 new fixtures) with no regressions — M12 |
+| §9: `events: a dated occurrence` | `events` narrowed to a discrete, one-time occurrence; evolving plans/commitments explicitly redirected to `projects` even with a target date | `events/` is hardcoded append-only with no merge/dedup pass — a category mistake there compounds silently, producing duplicate lines across separate ingestions instead of one updated line (observed for real with a marathon-training fact). Re-run through the eval suite (1 new fixture) with no regressions — M12 |
 
 ---
 
@@ -753,6 +755,111 @@ always literally `"user"`.
   stub provider specifically — confirms the stub's `SelfName`-based
   self-detection still works now that relabeling no longer does it for
   the stub either.
+
+---
+
+## M12 — Rule collision (proposal vs. self-disclosure) and redundant facts
+
+Found by asking a straightforward question after M10/M11 shipped: read
+through everything ingested so far and check whether the prompts need
+tweaking. Two real, evidence-backed issues turned up.
+
+**Issue 1 — the M10 EXTRACT bullet and the pre-existing DO NOT EXTRACT
+proposal rule overlap.** In the team-meeting example, Chris proposes
+switching to Linear; Alice declines. The result was two unlinked files:
+`people/chris.md` ("Chris proposed switching the project tracker to
+Linear") and `knowledge/linear-migration.md` ("Alice declined to
+migrate..."). "Chris proposed X" is simultaneously *a fact Chris shared
+about himself* (satisfies M10's EXTRACT bullet) and *an unadopted
+proposal* (satisfies the pre-existing DO NOT EXTRACT bullet) — the model
+resolved the ambiguity by extracting it under Chris, fragmenting one
+decision across two files with no cross-link, which is exactly what the
+merge prompt's own cross-link rule exists to prevent.
+
+Fixed by narrowing the EXTRACT bullet to *"durable personal facts (not
+proposals or suggestions)"* and adding one sentence to the DO NOT EXTRACT
+proposal bullet: *"This applies no matter who is proposing, even when
+recording facts about that speaker."* The DO NOT EXTRACT side technically
+already covered this (it already said "another speaker"), but the
+EXTRACT bullet gave the model competing grounds to justify extracting it
+anyway; narrowing that bullet closes the loophole without touching the
+DO NOT EXTRACT rule's already-correct wording.
+
+**Issue 2 — redundant facts within a single extraction, on fresh
+files.** `marcus/profile.md` had *"Works as a backend engineer... at
+Northwind"* and *"Works mostly in Go as a backend engineer"* as separate
+lines; `textshorthand-check/profile.md` had a promotion fact and a fully
+implied *"Works at Vantage Robotics"* line. The DO NOT EXTRACT rule
+already covering this — *"Anything already implied by a stronger
+extracted fact"* — was the only bullet in that list with no worked
+example, unlike its siblings, and wasn't being applied reliably. This
+only surfaces on **fresh** files: merge's SKIP-duplicate handling only
+applies when merging into an *existing* file, so a single extraction
+call has no self-consistency check across its own output. Fixed by
+giving the rule the same example-based treatment as the others: *"(e.g.
+'works at Acme' once 'promoted to senior engineer at Acme' is already
+captured)."*
+
+**Verified, not assumed:**
+- Two new eval fixtures. `TestEval_ThirdPartyProposalNotRecordedAsTheirOwnFact`
+  reproduces the Chris/Linear scenario directly; `TestEval_NoRedundantImpliedFacts`
+  reproduces the redundant-profile-fact scenario. Full suite: **8/8 pass**,
+  no regressions on the 6 pre-existing fixtures.
+- The misattribution fixture isn't airtight — during test refinement, one
+  run out of roughly a dozen still recorded Chris's proposal alongside his
+  genuine fact. Re-run 5 times consecutively afterward with zero repeats.
+  Documented honestly rather than smoothed over: a prompt-wording fix
+  measurably reduces a bad pattern, it doesn't mathematically guarantee
+  a probabilistic model never produces it — the same caveat implicit in
+  every eval in this suite, made explicit here because it was actually
+  observed.
+- Initial version of the eval fixture used softer phrasing for Alice's
+  decline ("Maybe later, let's not deal with tool migrations right
+  now"), which the model consistently judged as not durable enough to
+  record on its own (consistent across 3 runs) — not a prompt bug, just
+  a genuinely weak, deferral-shaped statement failing "THE BAR" the same
+  way it's supposed to. Strengthened to a clearer decision-with-reason,
+  matching the style of the existing adversarial fixture, once it was
+  clear the softer phrasing was testing the wrong thing.
+
+**Issue 3 — `events` is append-only in code, so a category mistake there
+compounds silently.** Marcus's marathon file, built from two separate
+ingestions (his personal transcript, then a team-meeting transcript
+where he mentions the same marathon again), ended up with near-duplicate
+lines: *"Marcus is taking two weeks off in October 2026 to run the
+Chicago marathon"* and *"...for the Chicago marathon"* — same fact,
+reworded, both kept. Not a merge-quality bug: `events/` is hardcoded
+append-only in `internal/worker/apply.go` specifically to *avoid* a
+merge call, so there's no dedup safety net for this category at all, by
+design. The actual problem is upstream — an evolving personal commitment
+("training for a marathon," "taking time off for it") was categorized as
+a one-time dated `event` rather than an ongoing `project`, the category
+that actually gets merge/dedup treatment.
+
+Fixed by narrowing the `CATEGORIES` section's `events` line: *"a
+discrete, one-time occurrence tied to a specific date... an evolving
+plan or commitment (e.g. training for a race) belongs under projects
+instead, even if it has a target date."*
+
+**Verified, not assumed:**
+- New eval fixture, `TestEval_EvolvingCommitmentRoutesToProjectsNotEvents`,
+  reproduces the exact marathon-training statement and asserts the
+  category is `projects`. **3/3 clean runs**, identical slug
+  (`projects/chicago-marathon-2026`) every time.
+- Full suite re-run at **9/9 pass**. One run mid-session showed multiple
+  unrelated failures at once (including fixtures that had just passed
+  individually) — diagnosed as API rate-limiting from many rapid
+  back-to-back real calls during this same testing session, not a
+  regression: every failing test passed cleanly in isolation, and the
+  full suite passed cleanly again after a short pause. Noted here rather
+  than silently rerun-until-green, since "why did this fail" deserves an
+  answer even when the answer is "it didn't, really."
+- Live re-verification: wiped and reseeded all of `examples/` fresh.
+  `people/chris.md` now contains only his genuine disclosure — no
+  Linear proposal; the decline decision lives in `projects/project-tracker.md`,
+  correctly attributed to Alice with her reason. Both `marcus/profile.md`
+  and `textshorthand-check/profile.md` now consolidate into one clean
+  fact each instead of two redundant/overlapping ones.
 
 ---
 

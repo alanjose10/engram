@@ -8,19 +8,16 @@ import (
 
 // Both prompts started as PRD §9 verbatim, with the {placeholder}
 // interpolation points the PRD itself defines. mergePromptTemplate still
-// is. extractionPromptTemplate is a deliberate, tracked deviation as of
-// M10 (see DECISIONS.md): the PRD's DO NOT EXTRACT rule only excluded
-// "the assistant's" statements, which quietly broke down once a
-// transcript's third-party speakers stopped being flattened to a literal
-// "assistant" role (internal/worker.toLLMTranscript) — a real third
-// party's own disclosures either got dropped or silently merged into the
-// account owner's tree with no attribution. The EXTRACT/DO NOT EXTRACT
-// wording below was updated to name that case explicitly. Keeping the
-// rest word-for-word still matters: §10 evals score extraction
+// is. extractionPromptTemplate is a deliberate, tracked deviation, first
+// made in M10 and refined since (see DECISIONS.md's PRD-deviations table
+// and M10/M12 for the full reasoning behind each wording change — most
+// concern multi-party transcripts, where a third party's own words need
+// different handling than an AI assistant's). Keeping the rest
+// word-for-word still matters: §10 evals score extraction
 // recall/precision and merge edit quality against these instructions, so
 // an unreviewed "improvement" invalidates the fixtures rather than
-// beating them — this change was run back through the eval suite rather
-// than assumed safe.
+// beating them — every change here was run back through the eval suite
+// rather than assumed safe.
 //
 // TODO: prompt caching. The natural split is a cached static instruction
 // prefix + a volatile data suffix, but the extraction prompt interpolates
@@ -41,8 +38,9 @@ EXTRACT:
 - Stable identity facts (name, location, job, family, possessions)
 - Preferences (communication style, tastes, tools, routines)
 - People and pets that recur in the person's life, and their attributes
-- Facts another speaker in the conversation shares about themselves —
-  attribute these to that speaker by name, not to the user
+- Durable personal facts (not proposals or suggestions) another speaker
+  shares about their own life or circumstances — attribute these to
+  that speaker by name, not to the user
 - Ongoing projects/threads and any change in their state
 - Decisions made, and the stated reason
 - Significant dated events, past or planned
@@ -53,9 +51,11 @@ DO NOT EXTRACT:
 - One-off logistics with no future relevance ("running 5 minutes late")
 - Suggestions or proposals from an AI assistant or another speaker that
   the user has not committed to — unless the user explicitly adopted
-  one (then extract it as the user's decision)
+  one (then extract it as the user's decision). This applies no matter
+  who is proposing, even when recording facts about that speaker.
 - Speculation the user did not commit to ("maybe I should learn Rust")
-- Anything already implied by a stronger extracted fact
+- Anything already implied by a stronger extracted fact (e.g. "works at
+  Acme" once "promoted to senior engineer at Acme" is already captured)
 
 WRITING RULES (each fact becomes one standalone searchable line):
 - Third person, no pronouns without antecedents in the same fact
@@ -71,7 +71,9 @@ CATEGORIES (choose exactly one per fact):
 - people: someone/something in their life (slug = that entity)
 - projects: an ongoing thread with evolving state (slug = the thread)
 - knowledge: domain facts, opinions, decisions not tied to a project
-- events: a dated occurrence (slug = yyyy-mm-topic)
+- events: a discrete, one-time occurrence tied to a specific date (slug
+  = yyyy-mm-topic) — an evolving plan or commitment (e.g. training for
+  a race) belongs under projects instead, even if it has a target date
 
 EXISTING MEMORY FILES (reuse these exact slugs when the fact belongs to
 an entity that already has a file; create a new slug only if none fits):
