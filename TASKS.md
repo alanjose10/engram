@@ -182,5 +182,23 @@ Scale characterized in the README (`## Scale`), with grep **measured** rather th
 ### Open items (deferred by agreement — to discuss)
 
 - **Missing index on the stale-lock claim branch.** `idx_jobs_pending` is partial on `status='pending'`; the reaper's `status='processing' AND locked_at < …` branch has no index. Irrelevant at current scale, but the PRD claims the queue holds to thousands of jobs/sec.
-- **PRD §11 config knobs not implemented.** `WORKER_CONCURRENCY` and retry/backoff settings aren't configurable; serial is the designed posture and backoff/`max_attempts` are constants. Decide: implement, or state the omission explicitly.
+- **PRD §11 config knobs not implemented.** Retry/backoff settings aren't configurable (`max_attempts`/backoff stay constants). `WORKER_CONCURRENCY` itself is still not an env var, but cross-*process* concurrency is now implemented a different way — see M9 below (`--scale worker=N`, safe via `user_id` partitioning + a per-user advisory lock).
 - **No CI.** With three build-tagged suites, a bare `go test ./...` silently skips integration/e2e/eval, so "tests pass" is ambiguous without a documented matrix.
+
+---
+
+## M9 — Multi-user partitioning for parallel worker extraction
+**Goal:** implement the multi-tenancy extension point PRD §12 names (`users/{id}/` object-store prefix + user scoping in the schema) so worker processes can scale out safely — different users' jobs run concurrently, same-user jobs stay serialized, without needing conditional writes.
+**Depends on:** M5 (worker pipeline), M6 (read API). Not part of the original PRD scope — see `DECISIONS.md` → M9 for the full reasoning and the PRD-deviation entries it adds.
+
+- [x] `user_id` required on `POST /transcripts`; `self_role` optional, for per-speaker attribution in multi-party transcripts — new migration `0002_add_user_id.sql`
+- [x] `objectstore.UserPath` translation boundary + `Tree.List(ctx, prefix)`; `memtree.ValidatePath` untouched
+- [x] Per-user non-blocking Postgres advisory lock (`Queue.TryLockUser`) + no-backoff `Queue.Requeue` on lock contention; `Claim` threads `user_id` through a join with `transcripts`
+- [x] Worker: `processNext` acquires the lock between claim and process; `treeListing`/`applyFile` scoped to the claimed job's user; `toLLMTranscript` relabels roles by `self_role` without touching the PRD-verbatim extraction prompt
+- [x] Read API: `GET /memories/{user_id}/{path...}` and `/memories/{user_id}/grep`, with `_schema.md` merged back in at the root (it lives outside every user's prefix)
+- [x] Tests: unit (`user_id`/`self_role` validation, `UserPath`, role relabeling), integration (`user_parallelism_test.go` — cross-user overlap, same-user non-overlap, requeue-without-burning-attempts, all live against real Postgres), e2e (tree isolation between users, self_role attribution, the `ServeMux` empty-segment redirect quirk)
+- [x] Live demo: `scripts/demo-scale.sh` — `--scale worker=3`, concurrent multi-user ingestion, log-based proof of both properties, SQL check that every job reaches a terminal status
+
+Verified live: full unit suite green; integration suite green (including the new parallelism suite) against real Postgres + MinIO; e2e suite green (12 tests) against a rebuilt `docker compose up -d --build` stack; `scripts/demo-scale.sh` run against `--scale worker=3` — 9/9 jobs completed, log analysis confirmed cross-user overlap occurred and same-user jobs never overlapped (paired by `job_id` so contention-and-requeue isn't miscounted as a violation).
+
+Left open (see `DECISIONS.md` → M9): an `Idempotency-Key` reused across two different `user_id`s isn't addressed; `GET /transcripts/:id` stays unscoped (agreed scope was the memory-tree reads specifically).

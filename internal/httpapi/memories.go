@@ -14,17 +14,33 @@ import (
 // a path without it is a directory. That keeps resolution deterministic
 // and avoids a speculative object fetch on every directory request.
 func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("user_id")
+	if strings.TrimSpace(userID) == "" {
+		writeError(w, http.StatusUnprocessableEntity, "missing_user_id", "user_id must not be empty", "user_id")
+		return
+	}
+
 	path := strings.Trim(r.PathValue("path"), "/")
 
 	if strings.HasSuffix(path, ".md") {
-		s.catFile(w, r, path)
+		s.catFile(w, r, userID, path)
 		return
 	}
-	s.listDirectory(w, r, path)
+	s.listDirectory(w, r, userID, path)
 }
 
-func (s *Server) catFile(w http.ResponseWriter, r *http.Request, path string) {
-	raw, err := s.tree.Get(r.Context(), path)
+// physicalPath translates a logical memory-tree path to its object-store
+// key, except the code-owned schema doc, which lives outside every
+// user's prefix at the true bucket root (global, not per-user data).
+func physicalPath(userID, path string) string {
+	if path == objectstore.SchemaObjectName {
+		return objectstore.SchemaObjectName
+	}
+	return objectstore.UserPath(userID, path)
+}
+
+func (s *Server) catFile(w http.ResponseWriter, r *http.Request, userID, path string) {
+	raw, err := s.tree.Get(r.Context(), physicalPath(userID, path))
 	if errors.Is(err, objectstore.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "memory_not_found", "no memory file at that path", "")
 		return
@@ -58,10 +74,10 @@ func (s *Server) catFile(w http.ResponseWriter, r *http.Request, path string) {
 	w.Write([]byte(body))
 }
 
-func (s *Server) listDirectory(w http.ResponseWriter, r *http.Request, path string) {
-	prefix := ""
+func (s *Server) listDirectory(w http.ResponseWriter, r *http.Request, userID, path string) {
+	prefix := objectstore.UserPath(userID, path)
 	if path != "" {
-		prefix = path + "/"
+		prefix += "/"
 	}
 	recursive := r.URL.Query().Get("recursive") == "true"
 
@@ -70,6 +86,23 @@ func (s *Server) listDirectory(w http.ResponseWriter, r *http.Request, path stri
 		s.logger.Error("list memories", "path", path, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to list memories", "")
 		return
+	}
+
+	// The code-owned schema doc lives outside every user's prefix, so a
+	// user-scoped listing can never see it structurally — merge it back
+	// in at the root only, where `ls /` must keep showing it (PRD §7).
+	if path == "" {
+		rootEntries, err := s.tree.ListDir(r.Context(), "", false)
+		if err != nil {
+			s.logger.Error("list root memories", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to list memories", "")
+			return
+		}
+		for _, e := range rootEntries {
+			if !e.IsDir && e.Name == objectstore.SchemaObjectName {
+				entries = append(entries, e)
+			}
+		}
 	}
 
 	// An object store has no empty directories, so "no entries" and "does

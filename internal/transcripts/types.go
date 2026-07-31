@@ -18,6 +18,8 @@ type Message struct {
 
 type Transcript struct {
 	ID             string
+	UserID         string
+	SelfRole       *string
 	ConversationID *string
 	OccurredAt     time.Time
 	IngestedAt     time.Time
@@ -37,6 +39,8 @@ type TranscriptDetail struct {
 }
 
 type CreateInput struct {
+	UserID         string
+	SelfRole       *string
 	ConversationID *string
 	OccurredAt     time.Time
 	Messages       []Message

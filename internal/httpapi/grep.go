@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"engram/internal/memtree"
+	"engram/internal/objectstore"
 )
 
 // maxGrepMatches caps a grep response; hitting it sets truncated (PRD §5).
@@ -19,6 +20,12 @@ const maxGrepMatches = 100
 // the documented upgrade path is indexing file contents on write into
 // Postgres full-text (§12).
 func (s *Server) handleGrep(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("user_id")
+	if strings.TrimSpace(userID) == "" {
+		writeError(w, http.StatusUnprocessableEntity, "missing_user_id", "user_id must not be empty", "user_id")
+		return
+	}
+
 	q := r.URL.Query()
 	query := q.Get("q")
 	if query == "" {
@@ -38,12 +45,21 @@ func (s *Server) handleGrep(w http.ResponseWriter, r *http.Request) {
 		prefix = scope + "/"
 	}
 
-	paths, err := s.tree.List(r.Context())
+	userPrefix := objectstore.UserPath(userID, "")
+	physicalPaths, err := s.tree.List(r.Context(), userPrefix)
 	if err != nil {
 		s.logger.Error("grep: list tree", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to list memories", "")
 		return
 	}
+	// The user-scoped listing structurally cannot include the code-owned
+	// schema doc (it lives outside every user's prefix), so it's appended
+	// explicitly — same reasoning as ls, must stay greppable (PRD §7).
+	paths := make([]string, 0, len(physicalPaths)+1)
+	for _, p := range physicalPaths {
+		paths = append(paths, strings.TrimPrefix(p, userPrefix))
+	}
+	paths = append(paths, objectstore.SchemaObjectName)
 
 	resp := grepResponse{Query: query, Matches: []grepMatch{}}
 	for _, path := range paths {
@@ -55,7 +71,7 @@ func (s *Server) handleGrep(w http.ResponseWriter, r *http.Request) {
 		// genuinely truncated one: exactly maxGrepMatches hits with nothing
 		// left would otherwise report truncated:true and send a client
 		// chasing a page that doesn't exist.
-		matches, err := s.grepFile(r.Context(), path, matcher, maxGrepMatches+1-len(resp.Matches))
+		matches, err := s.grepFile(r.Context(), physicalPath(userID, path), path, matcher, maxGrepMatches+1-len(resp.Matches))
 		if err != nil {
 			// One malformed or unreadable file shouldn't fail the whole
 			// search — skip it and keep scanning. It is not counted as
@@ -76,12 +92,15 @@ func (s *Server) handleGrep(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) grepFile(ctx context.Context, path string, matcher func(string) bool, limit int) ([]grepMatch, error) {
-	raw, err := s.tree.Get(ctx, path)
+// grepFile fetches via physicalPath but reports matches under logicalPath
+// (the response's file field and the caller's ?path= subtree scoping both
+// operate on logical paths, never the internal users/{id}/ prefix).
+func (s *Server) grepFile(ctx context.Context, physicalPath, logicalPath string, matcher func(string) bool, limit int) ([]grepMatch, error) {
+	raw, err := s.tree.Get(ctx, physicalPath)
 	if err != nil {
 		return nil, err
 	}
-	file := parseForRead(path, raw)
+	file := parseForRead(logicalPath, raw)
 
 	// Scan the same stripped view cat serves by default, so a match's
 	// line_number addresses the line the caller will actually see.
@@ -94,7 +113,7 @@ func (s *Server) grepFile(ctx context.Context, path string, matcher func(string)
 			continue
 		}
 		matches = append(matches, grepMatch{
-			File:       path,
+			File:       logicalPath,
 			LineNumber: i + 1,
 			Line:       line,
 			UpdatedAt:  file.UpdatedAt,

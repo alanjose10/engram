@@ -25,6 +25,7 @@ var ErrNoJobs = errors.New("worker: no claimable jobs")
 // Job is a claimed unit of work.
 type Job struct {
 	ID           int64
+	UserID       string
 	TranscriptID string
 	Attempts     int
 	MaxAttempts  int
@@ -57,7 +58,9 @@ func (q *Queue) Claim(ctx context.Context) (Job, error) {
 	var j Job
 	err := q.pool.QueryRow(ctx, `
 		UPDATE jobs SET status = 'processing', locked_at = now(), attempts = attempts + 1, updated_at = now()
-		WHERE id = (
+		FROM transcripts t
+		WHERE jobs.transcript_id = t.id
+		  AND jobs.id = (
 			SELECT id FROM jobs
 			WHERE (status = 'pending' AND next_run_at <= now())
 			   OR (status = 'processing' AND locked_at < now() - $1::interval)
@@ -65,8 +68,8 @@ func (q *Queue) Claim(ctx context.Context) (Job, error) {
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
 		)
-		RETURNING id, transcript_id, attempts, max_attempts, extraction_result
-	`, staleLockTimeout.String()).Scan(&j.ID, &j.TranscriptID, &j.Attempts, &j.MaxAttempts, &j.ExtractionResult)
+		RETURNING jobs.id, t.user_id, jobs.transcript_id, jobs.attempts, jobs.max_attempts, jobs.extraction_result
+	`, staleLockTimeout.String()).Scan(&j.ID, &j.UserID, &j.TranscriptID, &j.Attempts, &j.MaxAttempts, &j.ExtractionResult)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, ErrNoJobs
 	}
@@ -74,6 +77,58 @@ func (q *Queue) Claim(ctx context.Context) (Job, error) {
 		return Job{}, fmt.Errorf("claim job: %w", err)
 	}
 	return j, nil
+}
+
+// userLockNamespace is a distinct advisory-lock keyspace from
+// db.migrationLockKey (8237410) — belt-and-braces documentation of
+// separation; Postgres's two-key form never collides with the
+// single-key bigint form regardless, by the engine's own guarantee.
+const userLockNamespace = 741852963
+
+// TryLockUser attempts a non-blocking, session-scoped advisory lock for
+// one user_id. Non-blocking is essential: a blocking wait would stall
+// this process's one goroutine on a lock that might clear in
+// milliseconds, when it could instead go claim a different (unlocked)
+// user's job immediately. Acquires a dedicated connection (session
+// advisory locks are tied to the connection that took them, mirroring
+// db.Migrate's pattern) — on success, the caller must call the returned
+// unlock exactly once (e.g. via defer) once done; unlock also releases
+// the connection. On failure to acquire, the connection is released
+// immediately and unlock is nil.
+func (q *Queue) TryLockUser(ctx context.Context, userID string) (acquired bool, unlock func(), err error) {
+	conn, err := q.pool.Acquire(ctx)
+	if err != nil {
+		return false, nil, fmt.Errorf("acquire connection for user lock: %w", err)
+	}
+
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, hashtext($2))`, userLockNamespace, userID).Scan(&acquired); err != nil {
+		conn.Release()
+		return false, nil, fmt.Errorf("try user lock: %w", err)
+	}
+	if !acquired {
+		conn.Release()
+		return false, nil, nil
+	}
+
+	return true, func() {
+		conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1, hashtext($2))`, userLockNamespace, userID)
+		conn.Release()
+	}, nil
+}
+
+// Requeue releases a job back to pending immediately, no backoff (unlike
+// Reschedule), and undoes Claim's attempts++ (floored at 0) — losing a
+// per-user lock race is contention between healthy workers, not a
+// processing failure, and must not burn the retry budget.
+func (q *Queue) Requeue(ctx context.Context, jobID int64) error {
+	if _, err := q.pool.Exec(ctx, `
+		UPDATE jobs SET status = 'pending', next_run_at = now(), locked_at = NULL,
+		                attempts = GREATEST(attempts - 1, 0), updated_at = now()
+		WHERE id = $1
+	`, jobID); err != nil {
+		return fmt.Errorf("requeue job: %w", err)
+	}
+	return nil
 }
 
 // Checkpoint freezes the extraction result so retries replay it instead of

@@ -27,6 +27,10 @@ import (
 	"engram/internal/objectstore"
 )
 
+// testUserID is the user_id seeded by every suite in this package unless a
+// test specifically needs more than one (e.g. user_parallelism_test.go).
+const testUserID = "u1"
+
 // startPostgres launches a disposable Postgres, connects a pool, and runs
 // the real migrations — the same code path production boots through.
 func startPostgres(t *testing.T) *pgxpool.Pool {

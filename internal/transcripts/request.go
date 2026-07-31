@@ -8,6 +8,8 @@ import (
 )
 
 type createRequest struct {
+	UserID         string           `json:"user_id"`
+	SelfRole       *string          `json:"self_role"`
 	ConversationID *string          `json:"conversation_id"`
 	OccurredAt     *string          `json:"occurred_at"`
 	Messages       []messageRequest `json:"messages"`
@@ -29,6 +31,13 @@ func ParseCreateInput(body []byte, now time.Time) (CreateInput, *ValidationError
 	var req createRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return CreateInput{}, &ValidationError{Code: "invalid_json", Message: err.Error()}
+	}
+
+	if strings.TrimSpace(req.UserID) == "" {
+		return CreateInput{}, &ValidationError{Code: "missing_user_id", Field: "user_id", Message: "user_id must not be empty"}
+	}
+	if len(req.UserID) > MaxUserIDBytes {
+		return CreateInput{}, &ValidationError{Code: "user_id_too_long", Field: "user_id", Message: "user_id exceeds 128 bytes"}
 	}
 
 	if req.Text != nil && len(req.Messages) > 0 {
@@ -69,7 +78,22 @@ func ParseCreateInput(body []byte, now time.Time) (CreateInput, *ValidationError
 		return CreateInput{}, verr
 	}
 
+	if req.SelfRole != nil {
+		matched := false
+		for _, m := range messages {
+			if m.Role == *req.SelfRole {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return CreateInput{}, &ValidationError{Code: "self_role_not_found", Field: "self_role", Message: "self_role does not match any message role"}
+		}
+	}
+
 	return CreateInput{
+		UserID:         req.UserID,
+		SelfRole:       req.SelfRole,
 		ConversationID: req.ConversationID,
 		OccurredAt:     occurredAt,
 		Messages:       messages,

@@ -32,7 +32,10 @@ was a decision.
 | §9: events slug `yyyy-mm-topic` | Missing date prefix is **repaired** from `occurred_at` | "Never drop a memorable fact" beats rejecting on a formatting technicality — M5 |
 | §7: `_schema.md` reserved | Reserved for **writes**, fully readable | §7 also says it "is itself greppable" — the two clauses are about different verbs — M6 |
 | §10: one `-slow` flag | Three tags: `integration`, `e2e`, `eval` | Different prerequisites (Docker / running stack / paid API key) — M7 |
-| §11: `WORKER_CONCURRENCY`, retry/backoff env vars | Not configurable | Serial is the designed posture; backoff/attempts are constants. **Open item — see M8** |
+| §11: `WORKER_CONCURRENCY`, retry/backoff env vars | Not configurable | Backoff/attempts are constants. Cross-*process* scaling is now safe via user_id partitioning + a per-user advisory lock (`--scale worker=N`) — see M9. There is still no intra-process `WORKER_CONCURRENCY` goroutine pool |
+| §4: no `user_id`/`self_role` on a transcript | Both added; `user_id` required, `self_role` optional | Needed to scope and parallelize by tenant, and to attribute facts correctly in a multi-party transcript, without touching the PRD-verbatim extraction prompt — M9 |
+| §5: `GET /memories/{path...}` and `/grep` | `GET /memories/{user_id}/{path...}` and `/memories/{user_id}/grep` | Read-side isolation matching the write-side `user_id` scoping — an ingestion-only boundary would be a leak dressed up as isolation — M9 |
+| §12.1: "single user, one tree" | Multi-user; one tree per user under `users/{id}/` | Implements the extension point §12 itself already named, not general multi-tenancy or auth (`user_id` stays trusted/client-supplied) — M9 |
 
 ---
 
@@ -525,6 +528,105 @@ Three things came out of it worth recording:
 The test asserts only that a full scan stays under a generous ceiling, so
 it fails loudly if grep ever becomes accidentally quadratic, without being
 brittle about absolute timings on different hardware.
+
+---
+
+## M9 — Multi-user partitioning for parallel worker extraction
+
+Prompted by a question during M8 wrap-up: the worker is serial by design
+(M5) because two workers writing the *same* memory file would race with no
+compare-and-swap available. But that constraint is about *shared* memory
+files, not jobs in general — real transcript load is naturally spread
+across many users, not concentrated on one. Scoping jobs by `user_id`
+means different users' jobs touch disjoint object-store prefixes and
+disjoint rows, so processing them concurrently is safe by construction,
+with no CAS needed. This is exactly the extension point PRD §12 already
+named (`users/{id}/...` prefix + user scoping in the schema) — this
+milestone implements that specific point, not general multi-tenancy or
+auth (`user_id` stays trusted/client-supplied everywhere, same posture as
+the rest of the project).
+
+- **`user_id` is a required transcript field, `self_role` is a separate,
+  optional one.** A transcript can legitimately involve multiple
+  speakers (a meeting, a group chat); `user_id` answers "whose memory
+  tree receives the output," not "who is talking." Putting `user_id` on
+  individual messages (so one ingestion fans facts out to N people's
+  trees) was considered and rejected: it would require multi-lock
+  ordering to avoid deadlock between two jobs sharing participants, a
+  richer extraction response schema, and `apply.go` writing across N
+  trees per job — disproportionate scope for this pass. Each person who
+  wants their own facts from a shared conversation submits their own
+  copy instead (own `user_id`, own `self_role`); one job still touches
+  exactly one user.
+- **`self_role` relabels roles before the prompt, never inside it.**
+  `internal/llm/prompts.go`'s extraction prompt is reproduced verbatim
+  from PRD §9 specifically so §10's evals keep scoring the same
+  instructions — interpolating a `{self_role}` placeholder into that text
+  would be exactly the kind of "improvement" that invalidates the
+  fixtures. Instead, `toLLMTranscript` relabels every message whose role
+  matches `self_role` to `"user"` and everything else to `"assistant"`,
+  reusing the prompt's existing, eval-verified "assistant's statements
+  are excluded unless the user adopted them" rule as the generic
+  "not-self, unless adopted" rule it was already halfway to being. The
+  persisted `messages.role` (`"Alice"`, `"Bob"`, ...) is read, never
+  rewritten.
+- **`self_role` defaults differently for the two ingestion shapes, and
+  that default closes an earlier open question.** Structured `messages`
+  default to `"user"` (today's pre-existing, unenforced convention — zero
+  behavior change for existing two-party transcripts). The `{"text":
+  ...}` shorthand defaults to `"text"`, the literal role it already
+  assigns its one message. Before this, a `{"text": ...}` ingestion's
+  lone message matched neither "user" nor anything the prompt recognized
+  as self — very likely why an earlier real-Anthropic test run against a
+  pasted TED-talk transcript returned `{"facts": []}`. Under the new
+  default it unambiguously relabels to `"user"`.
+- **Same-user concurrency is a non-blocking advisory lock, not a
+  blocking one.** `pg_try_advisory_lock`, not the blocking
+  `pg_advisory_lock` `internal/db/migrate.go` uses for its single
+  migration lock: a blocking wait would stall a worker process on a lock
+  that might clear in milliseconds, when it could instead go claim a
+  different (unlocked) user's job immediately. Losing the race is
+  contention between healthy workers, not a processing failure, so the
+  new `Requeue` (as opposed to `Reschedule`) puts the job back with no
+  backoff and undoes `Claim`'s `attempts++` — burning retry budget on
+  ordinary scheduling contention would be wrong.
+- **`user_id` is a body field on writes but a URL path segment on
+  reads.** The first draft used a `?user_id=` query parameter on reads
+  (symmetric with the write-side body field, and it doesn't require
+  touching `internal/memtree.ValidatePath` at all). Changed to
+  `/memories/{user_id}/{path...}` and `/memories/{user_id}/grep` at the
+  user's explicit request. This still doesn't touch `ValidatePath`:
+  `{user_id}` is its own route segment ahead of the logical-path
+  wildcard, so the validator only ever sees the same logical path it
+  validated before; the physical-path translation stays isolated to
+  `objectstore.UserPath` at the object-store boundary.
+- **An empty `user_id` path segment doesn't reach the handler's own
+  validation.** `GET /memories//grep` is cleaned by `net/http.ServeMux`
+  to `/memories/grep/` *before* route matching, which the
+  `{user_id}/{path...}` wildcard then matches with `user_id="grep"` — a
+  301 redirect, not the expected `422 missing_user_id`. Not a security
+  issue (worst case is an empty listing for a nonexistent user), but
+  surprising enough to pin with a test
+  (`TestEmptyUserIDSegmentRedirectsAtTheRouter`) rather than leave
+  implicit.
+- **The goroutine-based parallelism test is a faithful proxy for real
+  separate processes, not an approximation.** `pg_try_advisory_lock` is
+  scoped to the Postgres *session* (the pooled connection) a caller
+  holds, not to the calling OS process — Postgres cannot tell the
+  difference between two goroutines on one pool and two worker processes
+  each with their own pool. `user_parallelism_test.go` runs several
+  `*worker.Worker` instances as goroutines racing the real `Queue`
+  against real Postgres, which exercises identical locking behavior to
+  `docker compose up --scale worker=N`; `scripts/demo-scale.sh` runs the
+  latter directly as the live counterpart, parsing worker logs to prove
+  both directions (cross-user overlap, same-user non-overlap) instead of
+  asserting on the first request/response and stopping there.
+- **Left open:** an `Idempotency-Key` reused across two different
+  `user_id`s isn't addressed — same-hash-plus-same-key would currently
+  replay the *original* user's transcript across a tenant boundary. Same
+  bucket as `GET /transcripts/:id` staying unscoped (transcript IDs are
+  unguessable ULIDs, and the agreed scope for this milestone was the
+  memory-tree reads specifically).
 
 ---
 

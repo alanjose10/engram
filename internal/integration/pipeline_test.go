@@ -85,6 +85,7 @@ func (t *twoFileStub) Merge(ctx context.Context, body llm.FileBody, facts []llm.
 
 func (s *PipelineSuite) seed(content string) string {
 	result, err := s.store.Create(context.Background(), transcripts.CreateInput{
+		UserID:      testUserID,
 		OccurredAt:  time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC),
 		Messages:    []transcripts.Message{{Seq: 1, Role: "user", Content: content}},
 		Metadata:    []byte(`{}`),
@@ -107,7 +108,7 @@ func (s *PipelineSuite) TestHappyPathWritesMemoryFile() {
 	s.Require().NoError(err)
 	s.Equal("completed", detail.JobStatus)
 
-	raw, err := s.tree.Get(ctx, "knowledge/stub-notes.md")
+	raw, err := s.tree.Get(ctx, objectstore.UserPath(testUserID, "knowledge/stub-notes.md"))
 	s.Require().NoError(err)
 
 	file, err := memtree.ParseFile(raw)
@@ -136,9 +137,9 @@ func (s *PipelineSuite) TestCrashReplayWritesExactlyTheMissingFile() {
 		`SELECT status FROM jobs WHERE transcript_id=$1`, id).Scan(&status))
 	s.Equal("pending", status, "a mid-job failure returns the job to pending, not failed")
 
-	_, err = s.tree.Get(ctx, "people/willow.md")
+	_, err = s.tree.Get(ctx, objectstore.UserPath(testUserID, "people/willow.md"))
 	s.Require().NoError(err, "the first file was written before the fault")
-	_, err = s.tree.Get(ctx, "people/anna.md")
+	_, err = s.tree.Get(ctx, objectstore.UserPath(testUserID, "people/anna.md"))
 	s.ErrorIs(err, objectstore.ErrNotFound, "the second file must be missing after the fault")
 
 	// Make it due again and retry with a healthy store.
@@ -155,12 +156,12 @@ func (s *PipelineSuite) TestCrashReplayWritesExactlyTheMissingFile() {
 
 	// The already-written file must be untouched — the ledger check skips
 	// it rather than appending the same facts twice.
-	willow, err := s.tree.Get(ctx, "people/willow.md")
+	willow, err := s.tree.Get(ctx, objectstore.UserPath(testUserID, "people/willow.md"))
 	s.Require().NoError(err)
 	s.Equal(1, strings.Count(string(willow), "Willow is a dog"), "no duplicate facts on replay")
 
 	// The missing file is now present.
-	anna, err := s.tree.Get(ctx, "people/anna.md")
+	anna, err := s.tree.Get(ctx, objectstore.UserPath(testUserID, "people/anna.md"))
 	s.Require().NoError(err)
 	s.Contains(string(anna), "Anna is a sister")
 }
@@ -175,7 +176,7 @@ func (s *PipelineSuite) TestReprocessingIsIdempotent() {
 	_, err := w.ProcessOne(ctx)
 	s.Require().NoError(err)
 
-	before, err := s.tree.Get(ctx, "knowledge/stub-notes.md")
+	before, err := s.tree.Get(ctx, objectstore.UserPath(testUserID, "knowledge/stub-notes.md"))
 	s.Require().NoError(err)
 
 	// Force the job back into the claim set, as a stale-lock reap would.
@@ -186,7 +187,7 @@ func (s *PipelineSuite) TestReprocessingIsIdempotent() {
 	_, err = w.ProcessOne(ctx)
 	s.Require().NoError(err)
 
-	after, err := s.tree.Get(ctx, "knowledge/stub-notes.md")
+	after, err := s.tree.Get(ctx, objectstore.UserPath(testUserID, "knowledge/stub-notes.md"))
 	s.Require().NoError(err)
 	s.Equal(string(before), string(after), "replay must not modify the file at all")
 }
@@ -233,7 +234,7 @@ func (s *PipelineSuite) TestInvalidFactsSurfaceAsWarnings() {
 	s.Contains(string(warnings), "hobbies", "the rejected fact must be recorded, not dropped")
 
 	// The valid fact still landed.
-	_, err = s.tree.Get(ctx, "people/anna.md")
+	_, err = s.tree.Get(ctx, objectstore.UserPath(testUserID, "people/anna.md"))
 	s.Require().NoError(err)
 }
 
@@ -259,7 +260,7 @@ func (s *PipelineSuite) TestEventsAreAppendedNotMerged() {
 	_, err = w.ProcessOne(ctx)
 	s.Require().NoError(err)
 
-	raw, err := s.tree.Get(ctx, "events/2026-09-berlin.md")
+	raw, err := s.tree.Get(ctx, objectstore.UserPath(testUserID, "events/2026-09-berlin.md"))
 	s.Require().NoError(err)
 	file, err := memtree.ParseFile(raw)
 	s.Require().NoError(err)

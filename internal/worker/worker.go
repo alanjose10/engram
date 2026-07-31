@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"engram/internal/llm"
@@ -22,7 +23,7 @@ const DefaultPollInterval = 2 * time.Second
 // partway through a job deterministically, no process-killing required
 // (PRD §10).
 type TreeStore interface {
-	List(ctx context.Context) ([]string, error)
+	List(ctx context.Context, prefix string) ([]string, error)
 	Get(ctx context.Context, path string) ([]byte, error)
 	Put(ctx context.Context, path string, data []byte) error
 }
@@ -53,10 +54,14 @@ func New(queue *Queue, store *transcripts.Store, tree TreeStore, provider llm.Pr
 
 // Run processes jobs until ctx is cancelled.
 //
-// Serial by design: one job at a time means concurrent read-modify-write on
-// a memory file cannot happen, which is why no compare-and-swap is needed
-// on the object store (PRD §2). TODO: WORKER_CONCURRENCY > 1 needs
-// conditional PUTs (If-Match / If-None-Match) before it is safe.
+// Serial within one process (one job at a time here), but safe to run as
+// many concurrent *processes* as desired (`docker compose up --scale
+// worker=N`): jobs are scoped by user_id, and each user's memory tree
+// lives under its own users/{id}/ object-store prefix, so two different
+// users' jobs never touch shared state and no compare-and-swap is
+// needed. Same-user concurrency (two processes racing the same tree) is
+// prevented by processNext's per-user Postgres advisory lock, not by
+// making writes conditional.
 func (w *Worker) Run(ctx context.Context) error {
 	w.logger.Info("worker started", "poll_interval", w.pollInterval)
 
@@ -106,8 +111,21 @@ func (w *Worker) processNext(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	logger := w.logger.With("job_id", job.ID, "transcript_id", job.TranscriptID, "attempt", job.Attempts)
+	logger := w.logger.With("job_id", job.ID, "user_id", job.UserID, "transcript_id", job.TranscriptID, "attempt", job.Attempts)
 	logger.Info("job claimed")
+
+	acquired, unlock, err := w.queue.TryLockUser(ctx, job.UserID)
+	if err != nil {
+		return true, fmt.Errorf("acquiring user lock for job %d: %w", job.ID, err)
+	}
+	if !acquired {
+		logger.Info("user already locked by another worker; requeueing")
+		if err := w.queue.Requeue(ctx, job.ID); err != nil {
+			return true, fmt.Errorf("requeueing job %d: %w", job.ID, err)
+		}
+		return true, nil
+	}
+	defer unlock()
 
 	if err := w.process(ctx, job, logger); err != nil {
 		logger.Error("job failed", "error", err)
@@ -134,14 +152,14 @@ func (w *Worker) process(ctx context.Context, job Job, logger *slog.Logger) erro
 
 	groups, warnings := Route(facts)
 
-	listing, err := w.treeListing(ctx)
+	listing, err := w.treeListing(ctx, job.UserID)
 	if err != nil {
 		return err
 	}
 
 	var filesWritten []string
 	for _, group := range groups {
-		written, applyWarnings, err := w.applyFile(ctx, group, job.TranscriptID, listing)
+		written, applyWarnings, err := w.applyFile(ctx, job.UserID, group, job.TranscriptID, listing)
 		if err != nil {
 			return fmt.Errorf("applying %s: %w", group.Path, err)
 		}
@@ -178,7 +196,7 @@ func (w *Worker) extract(ctx context.Context, job Job, logger *slog.Logger) ([]l
 		return nil, fmt.Errorf("load messages: %w", err)
 	}
 
-	listing, err := w.treeListing(ctx)
+	listing, err := w.treeListing(ctx, job.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -206,35 +224,71 @@ func (w *Worker) extract(ctx context.Context, job Job, logger *slog.Logger) ([]l
 	return facts, nil
 }
 
-// treeListing returns the paths handed to the LLM, minus the code-owned
-// schema doc. The doc is readable and greppable by design (PRD §7), but it
-// must never appear as a candidate write target — offering it in the
-// listing is exactly how a model would come to propose writing there.
-func (w *Worker) treeListing(ctx context.Context) (llm.TreeListing, error) {
-	paths, err := w.tree.List(ctx)
+// treeListing returns the paths handed to the LLM, scoped to userID's
+// tree and stripped back to logical paths (the model must see paths like
+// "people/willow.md", not the internal users/{id}/ prefix, so it reuses
+// the vocabulary PRD §9 tells it to reuse). The code-owned schema doc can
+// never appear here — it lives outside every user's prefix by
+// construction, so unlike before there is no need to filter it out
+// explicitly.
+func (w *Worker) treeListing(ctx context.Context, userID string) (llm.TreeListing, error) {
+	prefix := objectstore.UserPath(userID, "")
+	paths, err := w.tree.List(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
 	listing := make(llm.TreeListing, 0, len(paths))
 	for _, p := range paths {
-		if p == objectstore.SchemaObjectName {
-			continue
-		}
-		listing = append(listing, p)
+		listing = append(listing, strings.TrimPrefix(p, prefix))
 	}
 	return listing, nil
 }
 
+// selfRoleDefault picks the role that toLLMTranscript treats as "the
+// account owner speaking" when a transcript's self_role wasn't
+// explicitly supplied. Structured messages default to "user" (today's
+// pre-existing, unenforced convention — zero behavior change for
+// existing two-party transcripts). The {"text":...} shorthand instead
+// defaults to "text", the literal role it already assigns its one
+// message (internal/transcripts/request.go), so that lone message
+// unambiguously relabels to "user" below rather than being silently
+// excluded as if it were third-party content.
+func selfRoleDefault(messages []transcripts.Message) string {
+	if len(messages) == 1 && messages[0].Role == "text" {
+		return "text"
+	}
+	return "user"
+}
+
 // toLLMTranscript stitches messages in seq order (AllMessages already
-// orders by seq) into the extraction input.
+// orders by seq) into the extraction input, relabeling each message's
+// role for the LLM's benefit: the speaker matching selfRole becomes
+// "user", everyone else becomes "assistant". This is transient and
+// LLM-facing only — internal/llm/prompts.go's extraction prompt is
+// reproduced verbatim from PRD §9 and must not change, but its existing
+// "assistant's statements are excluded unless the user adopted them"
+// rule is exactly the semantics wanted for third-party speakers in a
+// multi-person transcript too, so reusing "assistant" as the generic
+// non-self bucket relabels without needing any prompt change. The
+// persisted transcripts.Message.Role (e.g. "Alice", "Bob") is untouched
+// by this — it's only read here, never written.
 func toLLMTranscript(detail transcripts.TranscriptDetail, messages []transcripts.Message) llm.Transcript {
+	selfRole := selfRoleDefault(messages)
+	if detail.SelfRole != nil {
+		selfRole = *detail.SelfRole
+	}
+
 	out := llm.Transcript{
 		ID:         detail.ID,
 		OccurredAt: detail.OccurredAt,
 		Messages:   make([]llm.Message, 0, len(messages)),
 	}
 	for _, m := range messages {
-		out.Messages = append(out.Messages, llm.Message{Role: m.Role, Content: m.Content})
+		role := "assistant"
+		if m.Role == selfRole {
+			role = "user"
+		}
+		out.Messages = append(out.Messages, llm.Message{Role: role, Content: m.Content})
 	}
 	return out
 }

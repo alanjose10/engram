@@ -16,4 +16,8 @@ const (
 	// MaxRoleBytes isn't PRD-specified either; a small sanity bound since
 	// nothing else constrains role once content has its own cap.
 	MaxRoleBytes = 64
+
+	// MaxUserIDBytes isn't PRD-specified either; a small sanity bound
+	// mirroring MaxRoleBytes.
+	MaxUserIDBytes = 128
 )

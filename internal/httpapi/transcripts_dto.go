@@ -37,6 +37,8 @@ func toMessageDTOs(msgs []transcripts.Message) []messageDTO {
 
 type getResponse struct {
 	ID                 string          `json:"id"`
+	UserID             string          `json:"user_id"`
+	SelfRole           *string         `json:"self_role"`
 	ConversationID     *string         `json:"conversation_id"`
 	OccurredAt         time.Time       `json:"occurred_at"`
 	IngestedAt         time.Time       `json:"ingested_at"`
@@ -50,6 +52,8 @@ type getResponse struct {
 func toGetResponse(d transcripts.TranscriptDetail) getResponse {
 	return getResponse{
 		ID:                 d.ID,
+		UserID:             d.UserID,
+		SelfRole:           d.SelfRole,
 		ConversationID:     d.ConversationID,
 		OccurredAt:         d.OccurredAt,
 		IngestedAt:         d.IngestedAt,

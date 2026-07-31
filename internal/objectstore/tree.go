@@ -26,13 +26,14 @@ func NewTree(client *minio.Client, bucket string) *Tree {
 	return &Tree{client: client, bucket: bucket}
 }
 
-// List returns every memory file path in the tree, including the
-// code-owned schema doc — it is deliberately readable and greppable
-// (PRD §7). Callers that must not offer it as a *write* target (the
-// worker, building the listing it hands to the LLM) filter it themselves.
-func (t *Tree) List(ctx context.Context) ([]string, error) {
+// List returns every memory file path under prefix, including the
+// code-owned schema doc when prefix is empty — it is deliberately
+// readable and greppable (PRD §7). Callers that must not offer it as a
+// *write* target (the worker, building the listing it hands to the LLM)
+// filter it themselves.
+func (t *Tree) List(ctx context.Context, prefix string) ([]string, error) {
 	var paths []string
-	for obj := range t.client.ListObjects(ctx, t.bucket, minio.ListObjectsOptions{Recursive: true}) {
+	for obj := range t.client.ListObjects(ctx, t.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
 		if obj.Err != nil {
 			return nil, fmt.Errorf("list tree: %w", obj.Err)
 		}

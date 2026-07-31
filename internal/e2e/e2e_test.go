@@ -27,6 +27,11 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
+// testUserID is the user_id every test in this suite ingests under and
+// reads back through, unless it specifically needs more than one (e.g.
+// the isolation and self_role tests, which name their own).
+const testUserID = "e2e-user"
+
 type E2ESuite struct {
 	suite.Suite
 	baseURL string
@@ -75,6 +80,14 @@ func (s *E2ESuite) get(path string) (int, []byte) {
 	return resp.StatusCode, raw
 }
 
+// getMemories is a small helper so the ~8+ read-path call sites in this
+// suite don't need to spell out testUserID's path segment by hand.
+// segment is everything after "/memories/{user_id}/", e.g. "" for the
+// root, "grep?q=x", or "knowledge/foo.md?format=json".
+func (s *E2ESuite) getMemories(segment string) (int, []byte) {
+	return s.get("/memories/" + testUserID + "/" + segment)
+}
+
 // ingest posts a transcript and returns its id.
 func (s *E2ESuite) ingest(body string) string {
 	status, raw := s.post("/transcripts", body, nil)
@@ -108,6 +121,14 @@ func (s *E2ESuite) awaitTerminal(id string) map[string]any {
 }
 
 func transcriptBody(occurredAt string, messages ...string) string {
+	return transcriptBodyForUser(testUserID, occurredAt, messages...)
+}
+
+// transcriptBodyForUser builds a structured-messages transcript body for a
+// specific user_id, alternating role user/assistant by message index — the
+// two-party shape most tests need. Tests needing named, multi-party roles
+// (self_role attribution) build their own payload instead.
+func transcriptBodyForUser(userID, occurredAt string, messages ...string) string {
 	var msgs []map[string]any
 	for i, m := range messages {
 		role := "user"
@@ -116,7 +137,7 @@ func transcriptBody(occurredAt string, messages ...string) string {
 		}
 		msgs = append(msgs, map[string]any{"seq": i + 1, "role": role, "content": m})
 	}
-	payload, _ := json.Marshal(map[string]any{"occurred_at": occurredAt, "messages": msgs})
+	payload, _ := json.Marshal(map[string]any{"user_id": userID, "occurred_at": occurredAt, "messages": msgs})
 	return string(payload)
 }
 
@@ -139,18 +160,18 @@ func (s *E2ESuite) TestIngestThenReadBackThroughAPI() {
 	path := files[0].(string)
 
 	// cat: default view is stripped markdown.
-	status, raw := s.get("/memories/" + path)
+	status, raw := s.getMemories(path)
 	s.Require().Equal(http.StatusOK, status)
 	s.Contains(string(raw), "Berlin")
 	s.NotContains(string(raw), "^tr_", "provenance markers are stripped by default")
 
 	// cat with provenance keeps the markers.
-	status, raw = s.get("/memories/" + path + "?provenance=true")
+	status, raw = s.getMemories(path + "?provenance=true")
 	s.Require().Equal(http.StatusOK, status)
 	s.Contains(string(raw), "^"+id)
 
 	// cat as JSON exposes the code-owned ledger.
-	status, raw = s.get("/memories/" + path + "?format=json")
+	status, raw = s.getMemories(path + "?format=json")
 	s.Require().Equal(http.StatusOK, status)
 	var file struct {
 		Path              string   `json:"path"`
@@ -166,7 +187,7 @@ func (s *E2ESuite) TestIngestThenReadBackThroughAPI() {
 }
 
 func (s *E2ESuite) TestLsWalksTheTree() {
-	status, raw := s.get("/memories/")
+	status, raw := s.getMemories("")
 	s.Require().Equal(http.StatusOK, status)
 
 	var root struct {
@@ -180,14 +201,15 @@ func (s *E2ESuite) TestLsWalksTheTree() {
 	s.Equal("directory", root.Type)
 	s.Require().NotEmpty(root.Entries)
 
-	// The self-describing schema doc is readable from the tree (PRD §7).
+	// The self-describing schema doc is readable from the tree (PRD §7),
+	// even though it lives outside every user's prefix.
 	var names []string
 	for _, e := range root.Entries {
 		names = append(names, e.Name)
 	}
 	s.Contains(names, "_schema.md")
 
-	status, raw = s.get("/memories/_schema.md")
+	status, raw = s.getMemories("_schema.md")
 	s.Require().Equal(http.StatusOK, status)
 	s.Contains(string(raw), "Memory Tree Schema")
 }
@@ -202,7 +224,7 @@ func (s *E2ESuite) TestGrepLineNumbersMatchCatView() {
 	))
 	s.awaitTerminal(id)
 
-	status, raw := s.get("/memories/grep?q=alignment%20marker")
+	status, raw := s.getMemories("grep?q=alignment%20marker")
 	s.Require().Equal(http.StatusOK, status)
 
 	var result struct {
@@ -219,7 +241,7 @@ func (s *E2ESuite) TestGrepLineNumbersMatchCatView() {
 	s.Positive(result.FilesScanned)
 
 	match := result.Matches[0]
-	status, catRaw := s.get("/memories/" + match.File)
+	status, catRaw := s.getMemories(match.File)
 	s.Require().Equal(http.StatusOK, status)
 
 	lines := strings.Split(string(catRaw), "\n")
@@ -232,7 +254,7 @@ func (s *E2ESuite) TestGrepModesAndErrors() {
 	// Empty result is 200 with an empty list, not a 404. Asserted on the
 	// parsed value rather than the raw bytes — the wire form is compact
 	// JSON, so substring matching on a pretty-printed shape is brittle.
-	status, raw := s.get("/memories/grep?q=zzz-no-such-content-zzz")
+	status, raw := s.getMemories("grep?q=zzz-no-such-content-zzz")
 	s.Require().Equal(http.StatusOK, status)
 	var empty struct {
 		Matches []any `json:"matches"`
@@ -241,20 +263,40 @@ func (s *E2ESuite) TestGrepModesAndErrors() {
 	s.Empty(empty.Matches)
 
 	// Invalid regex is rejected up front.
-	status, raw = s.get("/memories/grep?q=%5Bunclosed&regex=true")
+	status, raw = s.getMemories("grep?q=%5Bunclosed&regex=true")
 	s.Equal(http.StatusUnprocessableEntity, status)
 	s.Contains(string(raw), "invalid_regex")
 
 	// A missing query is a validation error, not an empty scan.
-	status, raw = s.get("/memories/grep")
+	status, raw = s.getMemories("grep")
 	s.Equal(http.StatusUnprocessableEntity, status)
 	s.Contains(string(raw), "missing_query")
+}
+
+// A missing user_id segment is a distinct failure mode from a missing
+// query, and doesn't reach the handler's own missing_user_id check at
+// all: net/http's ServeMux cleans "/memories//grep" to "/memories/grep/"
+// before matching routes, and the {user_id}/{path...} wildcard then
+// matches with user_id="grep" — a 301 redirect, not a 422. Pinned here so
+// this router-level quirk stays documented rather than silently assumed.
+func (s *E2ESuite) TestEmptyUserIDSegmentRedirectsAtTheRouter() {
+	noRedirect := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirect.Get(s.baseURL + "/memories//grep")
+	s.Require().NoError(err)
+	defer resp.Body.Close()
+	s.Equal(http.StatusMovedPermanently, resp.StatusCode)
+	s.Equal("/memories/grep/", resp.Header.Get("Location"))
 }
 
 // The raw-text ingestion shorthand is a separate code path from the
 // structured messages array.
 func (s *E2ESuite) TestRawTextTranscriptPath() {
-	status, raw := s.post("/transcripts", `{"text":"Pasted meeting notes: the team chose Postgres over DynamoDB."}`, nil)
+	status, raw := s.post("/transcripts", `{"user_id":"`+testUserID+`","text":"Pasted meeting notes: the team chose Postgres over DynamoDB."}`, nil)
 	s.Require().Equal(http.StatusCreated, status, "unexpected response: %s", raw)
 
 	var created struct{ ID string }
@@ -296,7 +338,7 @@ func (s *E2ESuite) TestIdempotencyKeySemantics() {
 
 	// Byte-different but semantically identical JSON must still replay,
 	// since the hash is computed over a canonicalized form.
-	reordered := `{"messages":[{"content":"Idempotency probe","role":"user","seq":1}],"occurred_at":"2026-07-14T10:00:00Z"}`
+	reordered := `{"messages":[{"content":"Idempotency probe","role":"user","seq":1}],"occurred_at":"2026-07-14T10:00:00Z","user_id":"` + testUserID + `"}`
 	status, third := s.post("/transcripts", reordered, headers)
 	s.Require().Equal(http.StatusOK, status, "reordered JSON keys must not conflict: %s", third)
 
@@ -319,10 +361,11 @@ func (s *E2ESuite) TestValidationAndNotFoundEnvelopes() {
 	cases := []struct {
 		name, body, wantCode string
 	}{
-		{"empty messages", `{"messages":[]}`, "empty_transcript"},
-		{"duplicate seq", `{"messages":[{"seq":1,"role":"user","content":"a"},{"seq":1,"role":"user","content":"b"}]}`, "duplicate_seq"},
-		{"metadata null", `{"messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":null}`, "invalid_metadata"},
-		{"oversized text", `{"text":"` + strings.Repeat("x", 120_000) + `"}`, "content_too_large"},
+		{"missing user_id", `{"messages":[{"seq":1,"role":"user","content":"hi"}]}`, "missing_user_id"},
+		{"empty messages", `{"user_id":"` + testUserID + `","messages":[]}`, "empty_transcript"},
+		{"duplicate seq", `{"user_id":"` + testUserID + `","messages":[{"seq":1,"role":"user","content":"a"},{"seq":1,"role":"user","content":"b"}]}`, "duplicate_seq"},
+		{"metadata null", `{"user_id":"` + testUserID + `","messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":null}`, "invalid_metadata"},
+		{"oversized text", `{"user_id":"` + testUserID + `","text":"` + strings.Repeat("x", 120_000) + `"}`, "content_too_large"},
 	}
 	for _, tc := range cases {
 		s.Run(tc.name, func() {
@@ -336,7 +379,7 @@ func (s *E2ESuite) TestValidationAndNotFoundEnvelopes() {
 	s.Equal(http.StatusNotFound, status)
 	s.Contains(string(raw), "transcript_not_found")
 
-	status, raw = s.get("/memories/knowledge/definitely-missing.md")
+	status, raw = s.getMemories("knowledge/definitely-missing.md")
 	s.Equal(http.StatusNotFound, status)
 	s.Contains(string(raw), "memory_not_found")
 }
@@ -359,7 +402,7 @@ func (s *E2ESuite) TestDuplicateContentWithoutKeyStillYieldsReadableTree() {
 		return // second transcript's facts were absorbed with nothing new to write
 	}
 
-	status, raw := s.get("/memories/" + files[0].(string) + "?format=json")
+	status, raw := s.getMemories(files[0].(string) + "?format=json")
 	s.Require().Equal(http.StatusOK, status)
 
 	var file struct {
@@ -367,4 +410,83 @@ func (s *E2ESuite) TestDuplicateContentWithoutKeyStillYieldsReadableTree() {
 	}
 	s.Require().NoError(json.Unmarshal(raw, &file))
 	s.NotEmpty(file.SourceTranscripts)
+}
+
+// The sharpest black-box proof that read-side isolation actually holds
+// through the real HTTP contract: two different user_ids never see each
+// other's memory files, even at the identical logical path.
+func (s *E2ESuite) TestDifferentUsersHaveIsolatedTrees() {
+	const alice = "e2e-alice-isolation"
+	const bob = "e2e-bob-isolation"
+
+	body := transcriptBodyForUser(alice, "2026-07-22T10:00:00Z",
+		"I am moving to Lisbon in October 2026 for a sabbatical")
+	id := s.ingest(body)
+	detail := s.awaitTerminal(id)
+	s.Contains([]any{"completed", "completed_with_warnings"}, detail["status"])
+
+	files, ok := detail["memory_files_written"].([]any)
+	s.Require().True(ok, "memory_files_written should be populated: %v", detail)
+	s.Require().NotEmpty(files)
+	path := files[0].(string)
+
+	status, raw := s.get("/memories/" + alice + "/" + path)
+	s.Require().Equal(http.StatusOK, status)
+	s.Contains(string(raw), "Lisbon")
+
+	status, raw = s.get("/memories/" + bob + "/" + path)
+	s.Equal(http.StatusNotFound, status, "the same logical path must not be visible under a different user_id: %s", raw)
+}
+
+// self_role relabels each speaker for extraction purposes (own section of
+// the plan) without touching the PRD-verbatim extraction prompt: the
+// speaker matching self_role becomes "user", everyone else "assistant" —
+// and the stub provider already only extracts "user"-role turns (it skips
+// "assistant" ones by design), so it directly proves attribution without
+// needing a scripted or real provider.
+func (s *E2ESuite) TestSelfRoleAttributesFactsToTheRightSpeaker() {
+	meeting := func(userID, selfRole string) string {
+		payload, _ := json.Marshal(map[string]any{
+			"user_id":     userID,
+			"self_role":   selfRole,
+			"occurred_at": "2026-07-23T10:00:00Z",
+			"messages": []map[string]any{
+				{"seq": 1, "role": "Alice", "content": "Alice is planning a solo trip to Kyoto in November 2026"},
+				{"seq": 2, "role": "Bob", "content": "Bob is planning a work trip to Nairobi in December 2026"},
+			},
+		})
+		return string(payload)
+	}
+
+	const aliceUser = "e2e-alice-selfrole"
+	const bobUser = "e2e-bob-selfrole"
+
+	aliceID := s.ingest(meeting(aliceUser, "Alice"))
+	bobID := s.ingest(meeting(bobUser, "Bob"))
+
+	aliceDetail := s.awaitTerminal(aliceID)
+	bobDetail := s.awaitTerminal(bobID)
+
+	aliceFiles, _ := aliceDetail["memory_files_written"].([]any)
+	s.Require().NotEmpty(aliceFiles, "alice's own statement must have been extracted: %v", aliceDetail)
+	bobFiles, _ := bobDetail["memory_files_written"].([]any)
+	s.Require().NotEmpty(bobFiles, "bob's own statement must have been extracted: %v", bobDetail)
+
+	status, raw := s.get("/memories/" + aliceUser + "/" + aliceFiles[0].(string) + "?format=json")
+	s.Require().Equal(http.StatusOK, status)
+	var aliceFile struct {
+		Content string `json:"content"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &aliceFile))
+	s.Contains(aliceFile.Content, "Kyoto", "alice's own statement must be attributed to her")
+	s.NotContains(aliceFile.Content, "Nairobi", "bob's statement must be excluded from alice's tree")
+
+	status, raw = s.get("/memories/" + bobUser + "/" + bobFiles[0].(string) + "?format=json")
+	s.Require().Equal(http.StatusOK, status)
+	var bobFile struct {
+		Content string `json:"content"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &bobFile))
+	s.Contains(bobFile.Content, "Nairobi", "bob's own statement must be attributed to him")
+	s.NotContains(bobFile.Content, "Kyoto", "alice's statement must be excluded from bob's tree")
 }

@@ -31,6 +31,7 @@ func (s *TranscriptSuite) SetupSuite() {
 
 func (s *TranscriptSuite) input(key *string, hash string) transcripts.CreateInput {
 	return transcripts.CreateInput{
+		UserID:         testUserID,
 		OccurredAt:     time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC),
 		Messages:       []transcripts.Message{{Seq: 1, Role: "user", Content: "hello"}},
 		Metadata:       []byte(`{}`),

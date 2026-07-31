@@ -39,12 +39,14 @@ func NewServer(logger *slog.Logger, pool *pgxpool.Pool, store *transcripts.Store
 	mux.HandleFunc("GET /transcripts/{id}/messages", s.handleListMessages)
 	mux.HandleFunc("POST /transcripts/{id}/retry", s.handleRetryTranscript)
 
-	// "grep" is a reserved top-level name (PRD §5) — the path validator
-	// keeps the router from ever creating a memory file that would collide
-	// with it, and ServeMux prefers this more specific pattern over the
-	// wildcard below.
-	mux.HandleFunc("GET /memories/grep", s.handleGrep)
-	mux.HandleFunc("GET /memories/{path...}", s.handleMemories)
+	// {user_id} scopes every memory-tree read to one user's tree (PRD §12
+	// extension point, tracked in DECISIONS.md). "grep" is a reserved
+	// top-level name within that scope (PRD §5) — the path validator keeps
+	// the router from ever creating a memory file that would collide with
+	// it, and ServeMux prefers this more specific pattern over the
+	// wildcard below regardless of the shared {user_id} prefix.
+	mux.HandleFunc("GET /memories/{user_id}/grep", s.handleGrep)
+	mux.HandleFunc("GET /memories/{user_id}/{path...}", s.handleMemories)
 
 	return &http.Server{Handler: requestLogger(logger, mux)}
 }

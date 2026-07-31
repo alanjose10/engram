@@ -127,7 +127,7 @@ func seedFiles(t *testing.T, tree *objectstore.Tree, from, to int) {
 					SourceTranscripts: []string{"tr_seed"},
 					Body:              seededBody(i),
 				}
-				if err := tree.Put(context.Background(), file.Path, file.Bytes()); err != nil {
+				if err := tree.Put(context.Background(), objectstore.UserPath(testUserID, file.Path), file.Bytes()); err != nil {
 					mu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -170,7 +170,7 @@ type grepResult struct {
 
 func queryGrep(t *testing.T, baseURL, query string) grepResult {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/memories/grep?" + query)
+	resp, err := http.Get(baseURL + "/memories/" + testUserID + "/grep?" + query)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)

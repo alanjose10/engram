@@ -15,58 +15,73 @@ func TestParseCreateInput_ValidationErrors(t *testing.T) {
 		wantCode string
 	}{
 		{
+			name:     "missing user_id",
+			body:     `{"messages":[{"seq":1,"role":"user","content":"hi"}]}`,
+			wantCode: "missing_user_id",
+		},
+		{
+			name:     "whitespace-only user_id",
+			body:     `{"user_id":"   ","messages":[{"seq":1,"role":"user","content":"hi"}]}`,
+			wantCode: "missing_user_id",
+		},
+		{
+			name:     "user_id over 128 bytes",
+			body:     `{"user_id":"` + strings.Repeat("u", 129) + `","messages":[{"seq":1,"role":"user","content":"hi"}]}`,
+			wantCode: "user_id_too_long",
+		},
+		{
 			name:     "empty messages array",
-			body:     `{"messages": []}`,
+			body:     `{"user_id":"u1","messages": []}`,
 			wantCode: "empty_transcript",
 		},
 		{
 			name:     "duplicate seq",
-			body:     `{"messages": [{"seq":1,"role":"user","content":"a"},{"seq":1,"role":"user","content":"b"}]}`,
+			body:     `{"user_id":"u1","messages": [{"seq":1,"role":"user","content":"a"},{"seq":1,"role":"user","content":"b"}]}`,
 			wantCode: "duplicate_seq",
 		},
 		{
 			name:     "message content over 100KB",
-			body:     `{"messages": [{"seq":1,"role":"user","content":"` + strings.Repeat("x", 100*1024+1) + `"}]}`,
+			body:     `{"user_id":"u1","messages": [{"seq":1,"role":"user","content":"` + strings.Repeat("x", 100*1024+1) + `"}]}`,
 			wantCode: "content_too_large",
 		},
 		{
 			name:     "malformed top-level occurred_at",
-			body:     `{"occurred_at":"not-a-date","messages":[{"seq":1,"role":"user","content":"hi"}]}`,
+			body:     `{"user_id":"u1","occurred_at":"not-a-date","messages":[{"seq":1,"role":"user","content":"hi"}]}`,
 			wantCode: "invalid_occurred_at",
 		},
 		{
 			name:     "malformed per-message occurred_at",
-			body:     `{"messages":[{"seq":1,"role":"user","content":"hi","occurred_at":"not-a-date"}]}`,
+			body:     `{"user_id":"u1","messages":[{"seq":1,"role":"user","content":"hi","occurred_at":"not-a-date"}]}`,
 			wantCode: "invalid_occurred_at",
 		},
 		{
 			name:     "metadata over 16KB",
-			body:     `{"messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":{"blob":"` + strings.Repeat("x", 16*1024+1) + `"}}`,
+			body:     `{"user_id":"u1","messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":{"blob":"` + strings.Repeat("x", 16*1024+1) + `"}}`,
 			wantCode: "metadata_too_large",
 		},
 		{
 			name:     "metadata as JSON array",
-			body:     `{"messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":[1,2,3]}`,
+			body:     `{"user_id":"u1","messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":[1,2,3]}`,
 			wantCode: "invalid_metadata",
 		},
 		{
 			name:     "text and messages both present",
-			body:     `{"text":"hi","messages":[{"seq":1,"role":"user","content":"hi"}]}`,
+			body:     `{"user_id":"u1","text":"hi","messages":[{"seq":1,"role":"user","content":"hi"}]}`,
 			wantCode: "invalid_request",
 		},
 		{
 			name:     "empty text shorthand",
-			body:     `{"text":"   "}`,
+			body:     `{"user_id":"u1","text":"   "}`,
 			wantCode: "empty_transcript",
 		},
 		{
 			name:     "text shorthand over 100KB",
-			body:     `{"text":"` + strings.Repeat("x", 100*1024+1) + `"}`,
+			body:     `{"user_id":"u1","text":"` + strings.Repeat("x", 100*1024+1) + `"}`,
 			wantCode: "content_too_large",
 		},
 		{
 			name:     "metadata null",
-			body:     `{"messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":null}`,
+			body:     `{"user_id":"u1","messages":[{"seq":1,"role":"user","content":"hi"}],"metadata":null}`,
 			wantCode: "invalid_metadata",
 		},
 		{
@@ -76,13 +91,18 @@ func TestParseCreateInput_ValidationErrors(t *testing.T) {
 		},
 		{
 			name:     "empty role",
-			body:     `{"messages":[{"seq":1,"role":"","content":"hi"}]}`,
+			body:     `{"user_id":"u1","messages":[{"seq":1,"role":"","content":"hi"}]}`,
 			wantCode: "invalid_role",
 		},
 		{
 			name:     "empty content",
-			body:     `{"messages":[{"seq":1,"role":"user","content":""}]}`,
+			body:     `{"user_id":"u1","messages":[{"seq":1,"role":"user","content":""}]}`,
 			wantCode: "empty_content",
+		},
+		{
+			name:     "self_role matches no message role",
+			body:     `{"user_id":"u1","self_role":"Carol","messages":[{"seq":1,"role":"Alice","content":"hi"},{"seq":2,"role":"Bob","content":"hey"}]}`,
+			wantCode: "self_role_not_found",
 		},
 	}
 
@@ -100,10 +120,13 @@ func TestParseCreateInput_ValidationErrors(t *testing.T) {
 }
 
 func TestParseCreateInput_ValidStructuredBody(t *testing.T) {
-	body := `{"conversation_id":"conv_1","messages":[{"seq":1,"role":"user","content":"hello"}]}`
+	body := `{"user_id":"u1","conversation_id":"conv_1","messages":[{"seq":1,"role":"user","content":"hello"}]}`
 	in, verr := ParseCreateInput([]byte(body), fixedNow)
 	if verr != nil {
 		t.Fatalf("unexpected error: %s", verr.Code)
+	}
+	if in.UserID != "u1" {
+		t.Fatalf("unexpected user_id: %q", in.UserID)
 	}
 	if len(in.Messages) != 1 || in.Messages[0].Content != "hello" {
 		t.Fatalf("unexpected messages: %+v", in.Messages)
@@ -114,7 +137,7 @@ func TestParseCreateInput_ValidStructuredBody(t *testing.T) {
 }
 
 func TestParseCreateInput_TextShorthand(t *testing.T) {
-	in, verr := ParseCreateInput([]byte(`{"text":"pasted meeting notes"}`), fixedNow)
+	in, verr := ParseCreateInput([]byte(`{"user_id":"u1","text":"pasted meeting notes"}`), fixedNow)
 	if verr != nil {
 		t.Fatalf("unexpected error: %s", verr.Code)
 	}
@@ -128,7 +151,7 @@ func TestParseCreateInput_TextShorthand(t *testing.T) {
 }
 
 func TestParseCreateInput_OccurredAtDefaultsToNow(t *testing.T) {
-	in, verr := ParseCreateInput([]byte(`{"messages":[{"seq":1,"role":"user","content":"hi"}]}`), fixedNow)
+	in, verr := ParseCreateInput([]byte(`{"user_id":"u1","messages":[{"seq":1,"role":"user","content":"hi"}]}`), fixedNow)
 	if verr != nil {
 		t.Fatalf("unexpected error: %s", verr.Code)
 	}
@@ -138,11 +161,44 @@ func TestParseCreateInput_OccurredAtDefaultsToNow(t *testing.T) {
 }
 
 func TestParseCreateInput_MetadataDefaultsToEmptyObject(t *testing.T) {
-	in, verr := ParseCreateInput([]byte(`{"messages":[{"seq":1,"role":"user","content":"hi"}]}`), fixedNow)
+	in, verr := ParseCreateInput([]byte(`{"user_id":"u1","messages":[{"seq":1,"role":"user","content":"hi"}]}`), fixedNow)
 	if verr != nil {
 		t.Fatalf("unexpected error: %s", verr.Code)
 	}
 	if string(in.Metadata) != "{}" {
 		t.Fatalf("expected metadata to default to {}, got %s", in.Metadata)
 	}
+}
+
+func TestParseCreateInput_SelfRole(t *testing.T) {
+	t.Run("explicit self_role matching a message role is accepted", func(t *testing.T) {
+		body := `{"user_id":"u1","self_role":"Alice","messages":[{"seq":1,"role":"Alice","content":"hi"},{"seq":2,"role":"Bob","content":"hey"}]}`
+		in, verr := ParseCreateInput([]byte(body), fixedNow)
+		if verr != nil {
+			t.Fatalf("unexpected error: %s", verr.Code)
+		}
+		if in.SelfRole == nil || *in.SelfRole != "Alice" {
+			t.Fatalf("unexpected self_role: %+v", in.SelfRole)
+		}
+	})
+
+	t.Run("omitted on structured messages is stored as nil", func(t *testing.T) {
+		in, verr := ParseCreateInput([]byte(`{"user_id":"u1","messages":[{"seq":1,"role":"user","content":"hi"}]}`), fixedNow)
+		if verr != nil {
+			t.Fatalf("unexpected error: %s", verr.Code)
+		}
+		if in.SelfRole != nil {
+			t.Fatalf("expected nil self_role, got %+v", in.SelfRole)
+		}
+	})
+
+	t.Run("omitted on text shorthand is stored as nil", func(t *testing.T) {
+		in, verr := ParseCreateInput([]byte(`{"user_id":"u1","text":"pasted notes"}`), fixedNow)
+		if verr != nil {
+			t.Fatalf("unexpected error: %s", verr.Code)
+		}
+		if in.SelfRole != nil {
+			t.Fatalf("expected nil self_role, got %+v", in.SelfRole)
+		}
+	})
 }

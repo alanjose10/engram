@@ -56,6 +56,15 @@ services:
       minio:
         condition: service_healthy
 
+  # Safe to scale out (`docker compose up -d --scale worker=N`): jobs are
+  # scoped by user_id, each user's memory tree lives under its own
+  # users/{id}/ object-store prefix, and same-user contention across
+  # replicas is serialized by a per-user Postgres advisory lock
+  # (internal/worker/queue.go's TryLockUser) — not by conditional writes.
+  # No container_name/host port/per-instance volume here, which is what
+  # lets Compose auto-name replicas; bootstrap() is already safe under
+  # concurrent callers (db.Migrate's own advisory lock, EnsureBucket's
+  # tolerated already-owned race).
   worker:
     build: .
     command: ["worker"]

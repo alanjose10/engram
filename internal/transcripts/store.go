@@ -25,13 +25,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // with a "t." prefix so it works both in the JOIN queries (which alias
 // transcripts as t) and in Create's RETURNING (which aliases its INSERT
 // target as t for the same reason).
-const transcriptColumns = "t.id, t.conversation_id, t.occurred_at, t.ingested_at, t.metadata, t.payload_hash, t.message_count"
+const transcriptColumns = "t.id, t.user_id, t.self_role, t.conversation_id, t.occurred_at, t.ingested_at, t.metadata, t.payload_hash, t.message_count"
 
 // scanTranscript scans the transcriptColumns columns into t, followed by
 // any additional columns a specific query selects beyond those (e.g. a
 // joined job's status).
 func scanTranscript(row pgx.Row, t *Transcript, extra ...any) error {
-	args := append([]any{&t.ID, &t.ConversationID, &t.OccurredAt, &t.IngestedAt, &t.Metadata, &t.PayloadHash, &t.MessageCount}, extra...)
+	args := append([]any{&t.ID, &t.UserID, &t.SelfRole, &t.ConversationID, &t.OccurredAt, &t.IngestedAt, &t.Metadata, &t.PayloadHash, &t.MessageCount}, extra...)
 	return row.Scan(args...)
 }
 
@@ -65,10 +65,10 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (CreateResult, error
 
 	var t Transcript
 	row := tx.QueryRow(ctx, `
-		INSERT INTO transcripts AS t (id, conversation_id, occurred_at, metadata, idempotency_key, payload_hash, message_count)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+		INSERT INTO transcripts AS t (id, user_id, self_role, conversation_id, occurred_at, metadata, idempotency_key, payload_hash, message_count)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
 		RETURNING `+transcriptColumns,
-		id, in.ConversationID, in.OccurredAt, []byte(in.Metadata), in.IdempotencyKey, in.PayloadHash, len(in.Messages),
+		id, in.UserID, in.SelfRole, in.ConversationID, in.OccurredAt, []byte(in.Metadata), in.IdempotencyKey, in.PayloadHash, len(in.Messages),
 	)
 	if err := scanTranscript(row, &t); err != nil {
 		var pgErr *pgconn.PgError

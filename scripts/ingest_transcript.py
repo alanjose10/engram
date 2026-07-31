@@ -14,15 +14,21 @@ split.
 
 Usage:
     # Just show the converted payload (no server needed):
-    python3 scripts/ingest_transcript.py files/talk.txt
+    python3 scripts/ingest_transcript.py files/talk.txt --user-id alice
 
     # POST it to a running instance and wait for the pipeline to finish:
-    python3 scripts/ingest_transcript.py files/talk.txt \\
+    python3 scripts/ingest_transcript.py files/talk.txt --user-id alice \\
         --post --poll --occurred-at 2013-06-01T00:00:00Z
+
+    # Safe to re-run: derives Idempotency-Key from sha256(user_id + text)
+    # instead of creating a duplicate transcript each time.
+    python3 scripts/ingest_transcript.py files/talk.txt --user-id alice \\
+        --post --poll --auto-idempotency-key
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -44,8 +50,19 @@ def clean_transcript(raw: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def build_payload(text: str, occurred_at: str | None, conversation_id: str | None) -> dict:
-    payload: dict = {"text": text}
+def compute_idempotency_key(user_id: str, text: str) -> str:
+    """sha256(user_id + text) -- deterministic, so re-running this script on
+    the same file for the same user always replays the same transcript
+    instead of creating a duplicate. Not the default: it would also collapse
+    the "same content, different LLM_PROVIDER" A/B pattern this script is
+    commonly used for into a single ingestion, since neither provider config
+    nor occurred_at feed the hash. Opt in with --auto-idempotency-key.
+    """
+    return hashlib.sha256(f"{user_id}:{text}".encode("utf-8")).hexdigest()
+
+
+def build_payload(user_id: str, text: str, occurred_at: str | None, conversation_id: str | None) -> dict:
+    payload: dict = {"user_id": user_id, "text": text}
     if occurred_at:
         payload["occurred_at"] = occurred_at
     if conversation_id:
@@ -72,6 +89,7 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("file", help="path to the raw transcript text file")
+    ap.add_argument("--user-id", required=True, help="user_id to ingest this transcript for (required by the API)")
     ap.add_argument(
         "--occurred-at", help="RFC3339 event time; omitted defaults to now() server-side"
     )
@@ -81,22 +99,33 @@ def main() -> int:
     ap.add_argument(
         "--poll", action="store_true", help="after posting, poll until the job reaches a terminal status"
     )
-    ap.add_argument("--idempotency-key", help="optional Idempotency-Key header for the POST")
+    ap.add_argument("--idempotency-key", help="explicit Idempotency-Key header for the POST, overriding --auto-idempotency-key")
+    ap.add_argument(
+        "--auto-idempotency-key",
+        action="store_true",
+        help="derive the Idempotency-Key from sha256(user_id + text), so re-running this script "
+        "for the same user/file replays instead of duplicating. Off by default -- it would also "
+        "collapse the common 'same content, different LLM_PROVIDER' testing pattern into one ingestion.",
+    )
     args = ap.parse_args()
 
     with open(args.file, "r", encoding="utf-8") as f:
         raw = f.read()
     text = clean_transcript(raw)
-    payload = build_payload(text, args.occurred_at, args.conversation_id)
+    payload = build_payload(args.user_id, text, args.occurred_at, args.conversation_id)
 
     if not args.post:
         print(json.dumps(payload, indent=2))
         print(f"\n({len(text)} chars of cleaned text)", file=sys.stderr)
         return 0
 
+    idempotency_key = args.idempotency_key
+    if not idempotency_key and args.auto_idempotency_key:
+        idempotency_key = compute_idempotency_key(args.user_id, text)
+
     headers = {}
-    if args.idempotency_key:
-        headers["Idempotency-Key"] = args.idempotency_key
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
 
     status, body = _request(f"{args.base_url}/transcripts", "POST", payload, headers)
     print(f"POST /transcripts -> {status}")
@@ -119,7 +148,7 @@ def main() -> int:
             for path in detail.get("memory_files_written") or []:
                 print(f"\n--- {path} ---")
                 _, file_body = _request(
-                    f"{args.base_url}/memories/{path}?format=json", "GET", None, {}
+                    f"{args.base_url}/memories/{args.user_id}/{path}?format=json", "GET", None, {}
                 )
                 print(file_body.get("content", file_body))
             return 0 if job_status != "failed" else 1

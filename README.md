@@ -112,6 +112,7 @@ All errors share one envelope: `{"error": {"code": "...", "message": "...", "fie
 
 ```bash
 curl -X POST localhost:8080/transcripts -d '{
+  "user_id": "alice",
   "conversation_id": "conv_8f2a",
   "occurred_at": "2026-07-14T18:30:00Z",
   "messages": [
@@ -122,6 +123,8 @@ curl -X POST localhost:8080/transcripts -d '{
 }'
 # 201 {"id":"tr_01KY…","status":"pending","created_at":"2026-07-29T…"}
 ```
+
+`user_id` is required — it's whose memory tree the extracted facts land in (`DECISIONS.md`), not a speaker label. A transcript with more than two speakers (a meeting, a group chat) can also set `self_role` to the name of the speaker who *is* `user_id` — e.g. `"self_role": "Alice"` when messages carry `"role": "Alice"` / `"role": "Bob"` — so extraction attributes only that speaker's own statements, the same "excluded unless explicitly adopted" rule the prompt already applies to an assistant's suggestions. Omit it for a normal two-party `user`/`assistant` conversation; it defaults to `"user"` (or `"text"` for the `{"text": ...}` shorthand).
 
 Send an `Idempotency-Key` header to make retries safe: same key + same payload replays the original (`200`); same key + different payload is a `409`. The hash is computed over a *canonicalized* body, so reordered JSON keys still replay rather than conflict.
 
@@ -135,20 +138,20 @@ Limits: body ≤ 256 KB, per-message content ≤ 100 KB, metadata ≤ 16 KB, `se
 
 ### Read the memory tree
 
-**`GET /memories/{path...}`** — one route, unix-flavored: a directory lists, a file cats.
+**`GET /memories/{user_id}/{path...}`** — one route, unix-flavored: a directory lists, a file cats. `{user_id}` scopes every read to that user's tree, the same isolation boundary ingestion writes into.
 
 ```bash
-curl localhost:8080/memories/                      # ls the root
-curl localhost:8080/memories/people                 # ls a category
-curl localhost:8080/memories/people/willow.md       # cat (text/markdown)
+curl localhost:8080/memories/alice/                      # ls alice's root
+curl localhost:8080/memories/alice/people                 # ls a category
+curl localhost:8080/memories/alice/people/willow.md       # cat (text/markdown)
 ```
 
 `cat` strips front-matter and provenance markers by default — **this stripped view is the canonical line-number space that grep agrees with**. Options: `?provenance=true` keeps the `^tr_… @date` markers (not line-number-stable); `?format=json` (or `Accept: application/json`) returns `{path, updated_at, source_transcripts, content}`. `?recursive=true` on a directory walks the subtree.
 
-**`GET /memories/grep?q=&path=&ignore_case=&regex=`** — substring by default; `regex=true` opts into RE2 (invalid pattern → `422 invalid_regex`). `path=` scopes to a subtree. Capped at 100 matches with `truncated`. An empty result is `200` with `matches: []`, never a `404`.
+**`GET /memories/{user_id}/grep?q=&path=&ignore_case=&regex=`** — substring by default; `regex=true` opts into RE2 (invalid pattern → `422 invalid_regex`). `path=` scopes to a subtree. Capped at 100 matches with `truncated`. An empty result is `200` with `matches: []`, never a `404`.
 
 ```bash
-curl 'localhost:8080/memories/grep?q=berlin&ignore_case=true'
+curl 'localhost:8080/memories/alice/grep?q=berlin&ignore_case=true'
 # {"query":"berlin","matches":[{"file":"projects/berlin-move.md","line_number":3,
 #   "line":"- Moving to Berlin in September 2026","updated_at":"…"}],
 #  "files_scanned":6,"truncated":false}
@@ -207,8 +210,9 @@ Cuts made on purpose, each with a known upgrade path. Listed so their absence re
 
 | Not implemented | Why, and what it would take |
 |---|---|
-| **Auth / multi-tenancy** | Single-user by design. Extension point is a `users/{id}/` prefix in the object store plus user scoping in the schema. |
-| **Worker concurrency > 1** | Serial processing is the *designed* posture, not a limitation: one job at a time makes concurrent read-modify-write on a memory file impossible, which is why no compare-and-swap is needed. Scaling out first requires conditional PUTs (`If-Match` / `If-None-Match`). |
+| **Auth** | `user_id` is a trusted, client-supplied value everywhere — no real authentication. The multi-tenancy extension point itself *is* now implemented, though: a required `user_id` per transcript, a `users/{id}/` object-store prefix, `/memories/{user_id}/...` on reads, and a `self_role` field for per-speaker fact attribution within a multi-party transcript. See `DECISIONS.md`. |
+| **`Idempotency-Key` scoped per user** | `idempotency_key`'s uniqueness is currently global, not per `user_id`. Two different users picking the same key value can collide: same key + matching payload hash resolves as a replay and hands the second user back the *first* user's transcript ID — a cross-tenant leak, not just a false conflict. Fix is a composite `UNIQUE (user_id, idempotency_key)` constraint (migration + a `userID` param on `findByIdempotencyKey`) instead of the current single-column one; `idempotency_key` stays nullable so most requests are unaffected. |
+| **Worker concurrency > 1 within one process** | `Worker.Run()` is still single-goroutine-per-process — there's no `WORKER_CONCURRENCY` goroutine pool. *Across* processes, `docker compose up -d --scale worker=N` is safe: jobs are scoped by `user_id` (disjoint object-store prefixes, no shared mutable state), and same-user contention is serialized by a per-user Postgres advisory lock rather than by conditional PUTs. See `scripts/demo-scale.sh` and `DECISIONS.md`. |
 | **OpenAI provider** | Satisfies the same two-method interface as the Anthropic one, so building it is mechanical rather than instructive. `internal/llm/provider.go` returns an explicit not-implemented error rather than failing obscurely. |
 | **Chunked / streaming ingestion** | Body caps (256 KB) are set by what one extraction call can swallow. The designed path is `POST /transcripts` → `POST /:id/messages` → `POST /:id/finalize`. |
 | **Grep indexing** | List + download + scan is O(files) per request. Measured comfortable to ~2,500 files (see [Scale](#scale)); beyond that, index contents on write into Postgres full-text behind the same endpoint. |

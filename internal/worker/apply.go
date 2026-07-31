@@ -18,8 +18,8 @@ const mergeAttempts = 2
 
 // applyFile writes one target file (PRD §8 step 5). It returns whether the
 // file was actually written, plus any warnings worth surfacing on the job.
-func (w *Worker) applyFile(ctx context.Context, group FileGroup, transcriptID string, listing llm.TreeListing) (written bool, warnings []llm.Warning, err error) {
-	existing, found, err := w.readFile(ctx, group.Path)
+func (w *Worker) applyFile(ctx context.Context, userID string, group FileGroup, transcriptID string, listing llm.TreeListing) (written bool, warnings []llm.Warning, err error) {
+	existing, found, err := w.readFile(ctx, userID, group.Path)
 	if err != nil {
 		return false, nil, err
 	}
@@ -63,7 +63,7 @@ func (w *Worker) applyFile(ctx context.Context, group FileGroup, transcriptID st
 		body.SourceTranscripts = append(body.SourceTranscripts, transcriptID)
 	}
 
-	if err := w.tree.Put(ctx, group.Path, body.Bytes()); err != nil {
+	if err := w.tree.Put(ctx, objectstore.UserPath(userID, group.Path), body.Bytes()); err != nil {
 		return false, nil, err
 	}
 	return true, warnings, nil
@@ -98,8 +98,8 @@ func (w *Worker) mergeBody(ctx context.Context, existing memtree.File, group Fil
 	return appendUnmerged(existing.Body, group.Facts), warnings
 }
 
-func (w *Worker) readFile(ctx context.Context, path string) (memtree.File, bool, error) {
-	raw, err := w.tree.Get(ctx, path)
+func (w *Worker) readFile(ctx context.Context, userID, path string) (memtree.File, bool, error) {
+	raw, err := w.tree.Get(ctx, objectstore.UserPath(userID, path))
 	if errors.Is(err, objectstore.ErrNotFound) {
 		return memtree.File{}, false, nil
 	}
