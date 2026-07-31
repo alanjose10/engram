@@ -181,9 +181,7 @@ Scale characterized in the README (`## Scale`), with grep **measured** rather th
 
 ### Open items (deferred by agreement — to discuss)
 
-- **Missing index on the stale-lock claim branch.** `idx_jobs_pending` is partial on `status='pending'`; the reaper's `status='processing' AND locked_at < …` branch has no index. Irrelevant at current scale, but the PRD claims the queue holds to thousands of jobs/sec.
-- **PRD §11 config knobs not implemented.** Retry/backoff settings aren't configurable (`max_attempts`/backoff stay constants). `WORKER_CONCURRENCY` itself is still not an env var, but cross-*process* concurrency is now implemented a different way — see M9 below (`--scale worker=N`, safe via `user_id` partitioning + a per-user advisory lock).
-- **No CI.** With three build-tagged suites, a bare `go test ./...` silently skips integration/e2e/eval, so "tests pass" is ambiguous without a documented matrix.
+All three resolved — see M13 below. `WORKER_CONCURRENCY` itself stays a deliberate non-goal as an env var; cross-*process* concurrency is implemented a different way (M9: `--scale worker=N`, safe via `user_id` partitioning + a per-user advisory lock).
 
 ---
 
@@ -202,3 +200,53 @@ Scale characterized in the README (`## Scale`), with grep **measured** rather th
 Verified live: full unit suite green; integration suite green (including the new parallelism suite) against real Postgres + MinIO; e2e suite green (12 tests) against a rebuilt `docker compose up -d --build` stack; `scripts/demo-scale.sh` run against `--scale worker=3` — 9/9 jobs completed, log analysis confirmed cross-user overlap occurred and same-user jobs never overlapped (paired by `job_id` so contention-and-requeue isn't miscounted as a violation).
 
 Left open (see `DECISIONS.md` → M9): an `Idempotency-Key` reused across two different `user_id`s isn't addressed; `GET /transcripts/:id` stays unscoped (agreed scope was the memory-tree reads specifically).
+
+---
+
+## M10 — Third-party attribution in multi-party transcripts
+**Goal:** stop losing a third party's own name when their statements are relabeled for extraction, so a durable fact about them (e.g. "Bob is moving to New York") gets attributed to them by name instead of being dropped or silently merged into the account owner's tree.
+**Depends on:** M9 (`self_role`). Found by testing M9 against a real model rather than trusting the design — see `DECISIONS.md` → M10.
+
+- [x] `toLLMTranscript` stops relabeling third parties to `"assistant"`; keeps their real name/role
+- [x] `extractionPromptTemplate`'s `EXTRACT`/`DO NOT EXTRACT` bullets reworded (tracked PRD §9 deviation) to attribute a third party's own facts to them by name
+- [x] `internal/llm/stub.go` updated to match (filters on `role != "user"` rather than `role == "assistant"`)
+
+Verified: full eval suite re-run with no regressions on the pre-existing fixtures; `examples/alice-thirdparty-info.json` re-run live — Bob's move and birthday now land in `people/bob.md` / `events/...`, correctly attributed.
+
+---
+
+## M11 — Self identity, not the generic "user" label
+**Goal:** the account owner's own facts should use their real name too (not just third parties, after M10) — self was still force-relabeled to the literal `"user"`, so every fact about them read as "User" instead of their name.
+**Depends on:** M10. Same root cause, the other side of it — found immediately after M10 shipped, by reading real output.
+
+- [x] `llm.Transcript` gains `SelfName`; `toLLMTranscript` stops relabeling self too (except the `{"text":...}` shorthand's synthetic `"text"` role, which still maps to `"user"`)
+- [x] `formatTranscript` prepends a bracketed identity annotation to the `{transcript}` *data* slot when `SelfName` is set — no instructional-text change, so the default two-party/text-shorthand prompt stays byte-identical
+- [x] `internal/llm/stub.go` reads `t.SelfName` (falling back to `"user"`) instead of assuming self is always literally `"user"`
+
+Verified: eval suite +1 fixture, no regressions (the default-convention fixture still correctly says "the user's dog," confirming the annotation doesn't fire there); live re-test produces "Alice is meeting Bob for coffee..." instead of "User and Bob...".
+
+---
+
+## M12 — Rule collision, redundant facts, and events/projects categorization
+**Goal:** three prompt-quality issues found by reading through everything ingested so far and asking "do the prompts need tweaking" rather than waiting for a bug report.
+**Depends on:** M10/M11. See `DECISIONS.md` → M12 for full reasoning on each.
+
+- [x] Narrowed the M10 EXTRACT bullet to exclude proposals/suggestions — a third party's *declined* proposal was being recorded as a fact about them, fragmenting one decision across two unlinked files
+- [x] Gave the pre-existing "implied by a stronger fact" rule a worked example — redundant facts (e.g. "works at X" once a promotion "at X" was already captured) were landing in fresh profile files with no dedup pass to catch them
+- [x] Narrowed the `events` category to mean a discrete, one-time occurrence — `events/` is hardcoded append-only with no merge/dedup, so an evolving commitment miscategorized there produced near-duplicate lines across separate ingestions
+
+Verified: 3 new eval fixtures, full suite at 9/9 (one mid-session multi-test failure diagnosed as API rate-limiting from rapid back-to-back real calls, not a regression — see `DECISIONS.md`). All three live-verified against a fresh wipe+reseed of `examples/`.
+
+---
+
+## M13 — Closing the M8 open items: index, config knobs, CI
+**Goal:** clear the three items deferred since M8 rather than let them sit indefinitely.
+**Depends on:** nothing new — pure follow-through on existing infrastructure.
+
+- [x] `idx_jobs_stale_processing` — partial index on `jobs(locked_at) WHERE status='processing'`, mirroring `idx_jobs_pending`'s shape, for the stale-lock reaper's claim branch that previously had no index at all — new migration `0003_add_stale_lock_index.sql`
+- [x] `WORKER_MAX_ATTEMPTS` / `WORKER_BACKOFF_BASE` env vars (PRD §11's "retry/backoff settings"), threaded through `config.Config` → `transcripts.Store.MaxAttempts` (stamped on every job `Create` enqueues) and `worker.Queue.BackoffBase` (the unit `Reschedule`'s exponential backoff multiplies). Both are exported, mutable fields defaulting to today's hardcoded values (3, 1m) rather than constructor parameters, so every existing `NewStore(pool)`/`NewQueue(pool)` call site — five integration test files plus `main.go`'s own former shape — kept compiling unchanged
+- [x] `.github/workflows/ci.yml` — unit (build/vet/gofmt/test, no dependencies) + integration (testcontainers) + e2e (real `docker compose up`, stub provider) on every push/PR. Eval suite deliberately excluded, matching the project's own already-documented stance (costs money, non-deterministic)
+
+Verified live: fresh migration confirms `idx_jobs_stale_processing` exists; ingested a transcript with `WORKER_MAX_ATTEMPTS=1` and confirmed the job row's `max_attempts` column reads `1`, not the default `3`; all three CI jobs' exact steps run locally — unit green, integration green, e2e green (12/12) against a stub-provider stack matching what CI will actually run (no `.env` committed, so `LLM_PROVIDER` defaults to `stub`).
+
+Left as explicitly deferred (not part of this pass): `Idempotency-Key` scoping per `user_id` (tracked in the README's "deliberately not implemented" table) and the date-resolution precision variance noted during earlier prompt review — both judged not worth the churn right now.

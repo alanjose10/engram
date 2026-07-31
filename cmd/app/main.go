@@ -53,14 +53,14 @@ func main() {
 	case "api":
 		runAPI(ctx, cfg, logger, deps)
 	case "worker":
-		runWorker(ctx, logger, deps)
+		runWorker(ctx, cfg, logger, deps)
 	case "all":
 		// Wait for the worker to drain before returning, so main's
 		// deferred pool.Close() can't pull the pool out from under a job
 		// that is still mid-flight (the same shutdown-ordering trap the
 		// API server had).
 		var wg sync.WaitGroup
-		wg.Go(func() { runWorker(ctx, logger, deps) })
+		wg.Go(func() { runWorker(ctx, cfg, logger, deps) })
 		runAPI(ctx, cfg, logger, deps)
 		wg.Wait()
 	default:
@@ -137,9 +137,12 @@ func bootstrap(ctx context.Context, cfg config.Config, logger *slog.Logger) (dep
 	}
 	logger.Info("llm provider ready", "provider", cfg.LLMProvider, "model", model)
 
+	txStore := transcripts.NewStore(pool)
+	txStore.MaxAttempts = cfg.WorkerMaxAttempts
+
 	return deps{
 		pool:        pool,
-		transcripts: transcripts.NewStore(pool),
+		transcripts: txStore,
 		tree:        objectstore.NewTree(store, cfg.S3Bucket),
 		provider:    provider,
 	}, nil
@@ -177,8 +180,10 @@ func runAPI(ctx context.Context, cfg config.Config, logger *slog.Logger, d deps)
 
 // runWorker runs the background job pipeline (PRD §8) until ctx is
 // cancelled, draining any in-flight job first.
-func runWorker(ctx context.Context, logger *slog.Logger, d deps) {
-	w := worker.New(worker.NewQueue(d.pool), d.transcripts, d.tree, d.provider, logger)
+func runWorker(ctx context.Context, cfg config.Config, logger *slog.Logger, d deps) {
+	queue := worker.NewQueue(d.pool)
+	queue.BackoffBase = cfg.WorkerBackoffBase
+	w := worker.New(queue, d.transcripts, d.tree, d.provider, logger)
 	if err := w.Run(ctx); err != nil {
 		logger.Error("worker error", "error", err)
 	}

@@ -46,6 +46,8 @@ services:
       S3_USE_SSL: "false"
       LLM_PROVIDER: ${LLM_PROVIDER:-stub}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-3}
+      WORKER_BACKOFF_BASE: ${WORKER_BACKOFF_BASE:-1m}
     ports:
       # Host port is overridable (API_PORT=18080 docker compose up) for
       # machines where something else already holds 8080.
@@ -78,6 +80,8 @@ services:
       S3_USE_SSL: "false"
       LLM_PROVIDER: ${LLM_PROVIDER:-stub}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-3}
+      WORKER_BACKOFF_BASE: ${WORKER_BACKOFF_BASE:-1m}
     depends_on:
       postgres:
         condition: service_healthy

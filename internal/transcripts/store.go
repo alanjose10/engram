@@ -11,12 +11,23 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
+// defaultMaxAttempts mirrors the jobs table's own DEFAULT 3 (PRD §8),
+// used when a Store's MaxAttempts is left unset.
+const defaultMaxAttempts = 3
+
 type Store struct {
 	pool *pgxpool.Pool
+
+	// MaxAttempts is stamped onto every job Create enqueues (PRD §11's
+	// "retry/backoff settings" config knob, WORKER_MAX_ATTEMPTS). Exported
+	// and mutable rather than a constructor parameter so existing
+	// NewStore(pool) call sites keep compiling unchanged; callers that
+	// want a non-default value set it right after construction.
+	MaxAttempts int
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool}
+	return &Store{pool: pool, MaxAttempts: defaultMaxAttempts}
 }
 
 // transcriptColumns is the canonical, ordered column list shared by every
@@ -104,7 +115,7 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (CreateResult, error
 		return CreateResult{}, fmt.Errorf("close message batch: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO jobs (transcript_id) VALUES ($1)`, id); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO jobs (transcript_id, max_attempts) VALUES ($1, $2)`, id, s.MaxAttempts); err != nil {
 		return CreateResult{}, fmt.Errorf("insert job: %w", err)
 	}
 

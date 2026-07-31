@@ -176,6 +176,8 @@ All configuration is via environment variables (see `.env.example` and
 | `S3_USE_SSL` | no | `false` | Set `true` for TLS-terminated S3 endpoints |
 | `HTTP_ADDR` | no | `:8080` | API server listen address |
 | `LOG_LEVEL` | no | `info` | `debug` \| `info` \| `warn` \| `error` |
+| `WORKER_MAX_ATTEMPTS` | no | `3` | Retries before a job is marked `failed` (PRD §11) |
+| `WORKER_BACKOFF_BASE` | no | `1m` | Unit an exponential backoff multiplies: 2x, 4x, 8x, ... |
 
 ## Running tests
 
@@ -193,7 +195,7 @@ LLM_API_KEY=sk-... go test -tags eval ./internal/llm/  # 4. prompt evals — rea
 | **Unit** | Pure logic: path/slug validation, front-matter round-trip, provenance parse/strip, routing, request validation, idempotency hashing, the no-loss merge invariant, grep matchers | nothing |
 | **Integration** | Components against real Postgres + MinIO via testcontainers: ingest transaction atomicity, idempotency semantics (incl. an 8-way concurrent same-key race), `SKIP LOCKED` claiming under concurrent workers, stale-lock reaping, backoff scheduling, and a **crash-replay** test that faults the object store mid-job and asserts the retry writes exactly the missing file | Docker |
 | **E2E** | The stack as a black box over HTTP — ingest → poll → read back via ls/cat/grep, raw-text path, idempotency, error envelopes | `docker compose up -d` |
-| **Evals** | Prompt quality against a real model: 3 extraction fixtures (rich conversation, all-chitchat, adversarial suggestions/speculation) + 3 merge fixtures (APPEND, UPDATE-with-contradiction, SKIP-duplicate). Fuzzy match on fact content, exact on category/slug | `LLM_API_KEY` |
+| **Evals** | Prompt quality against a real model: 7 extraction fixtures (rich conversation, all-chitchat, adversarial suggestions/speculation, multi-party self-naming, third-party proposal vs. self-disclosure, no redundant implied facts, evolving-commitment categorization) + 3 merge fixtures (APPEND, UPDATE-with-contradiction, SKIP-duplicate). Fuzzy match on fact content, exact on category/slug | `LLM_API_KEY` |
 
 E2E against a non-default port:
 
@@ -202,7 +204,7 @@ API_PORT=18080 docker compose up -d --build
 ENGRAM_BASE_URL=http://localhost:18080 go test -tags e2e ./internal/e2e/
 ```
 
-The evals are deliberately excluded from CI-on-every-commit: they cost money and are non-deterministic. A failure there means the *prompt* regressed — read the logged facts before changing code.
+`.github/workflows/ci.yml` runs unit + integration + e2e on every push/PR. The evals are deliberately excluded from CI-on-every-commit: they cost money and are non-deterministic. A failure there means the *prompt* regressed — read the logged facts before changing code.
 
 ## Deliberately not implemented
 

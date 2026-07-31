@@ -7,6 +7,8 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"time"
 )
 
 type Config struct {
@@ -24,6 +26,13 @@ type Config struct {
 	LLMProvider string
 	LLMAPIKey   string
 	LLMModel    string
+
+	// WorkerMaxAttempts and WorkerBackoffBase are PRD §11's "retry/backoff
+	// settings" (WORKER_CONCURRENCY itself stays a deliberate non-goal —
+	// see DECISIONS.md M9; cross-process scaling via --scale worker=N is
+	// the chosen alternative).
+	WorkerMaxAttempts int
+	WorkerBackoffBase time.Duration
 }
 
 func Load() (Config, error) {
@@ -44,6 +53,24 @@ func Load() (Config, error) {
 		// config does not need to import the llm package to know it.
 		LLMModel: os.Getenv("LLM_MODEL"),
 	}
+
+	maxAttempts, err := strconv.Atoi(getEnv("WORKER_MAX_ATTEMPTS", "3"))
+	if err != nil {
+		return Config{}, fmt.Errorf("WORKER_MAX_ATTEMPTS must be a positive integer: %w", err)
+	}
+	if maxAttempts < 1 {
+		return Config{}, fmt.Errorf("WORKER_MAX_ATTEMPTS must be a positive integer, got %d", maxAttempts)
+	}
+	cfg.WorkerMaxAttempts = maxAttempts
+
+	backoffBase, err := time.ParseDuration(getEnv("WORKER_BACKOFF_BASE", "1m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("WORKER_BACKOFF_BASE must be a positive duration: %w", err)
+	}
+	if backoffBase <= 0 {
+		return Config{}, fmt.Errorf("WORKER_BACKOFF_BASE must be a positive duration, got %s", backoffBase)
+	}
+	cfg.WorkerBackoffBase = backoffBase
 
 	var missing []string
 	for name, val := range map[string]string{

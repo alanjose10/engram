@@ -37,12 +37,24 @@ type Job struct {
 	ExtractionResult []byte
 }
 
+// defaultBackoffBase mirrors backoff's previous hardcoded 1-minute unit,
+// used when a Queue's BackoffBase is left unset.
+const defaultBackoffBase = time.Minute
+
 type Queue struct {
 	pool *pgxpool.Pool
+
+	// BackoffBase is the unit Reschedule's exponential backoff multiplies
+	// (PRD §11's "retry/backoff settings" config knob,
+	// WORKER_BACKOFF_BASE: 2x, 4x, 8x, ...). Exported and mutable rather
+	// than a constructor parameter so existing NewQueue(pool) call sites
+	// keep compiling unchanged; callers that want a non-default value set
+	// it right after construction.
+	BackoffBase time.Duration
 }
 
 func NewQueue(pool *pgxpool.Pool) *Queue {
-	return &Queue{pool: pool}
+	return &Queue{pool: pool, BackoffBase: defaultBackoffBase}
 }
 
 // Claim atomically takes the next due job. SKIP LOCKED handles live
@@ -190,18 +202,19 @@ func (q *Queue) Reschedule(ctx context.Context, j Job, cause error) error {
 		UPDATE jobs SET status = 'pending', next_run_at = now() + $2::interval,
 		                last_error = $3, locked_at = NULL, updated_at = now()
 		WHERE id = $1
-	`, j.ID, backoff(j.Attempts).String(), cause.Error()); err != nil {
+	`, j.ID, q.backoff(j.Attempts).String(), cause.Error()); err != nil {
 		return fmt.Errorf("reschedule job: %w", err)
 	}
 	return nil
 }
 
-// backoff grows exponentially with the attempt count: 2m, 4m, 8m, ...
-func backoff(attempts int) time.Duration {
+// backoff grows exponentially with the attempt count: 2x, 4x, 8x
+// BackoffBase (2m, 4m, 8m, ... at the default 1-minute base).
+func (q *Queue) backoff(attempts int) time.Duration {
 	if attempts < 1 {
 		attempts = 1
 	}
-	return time.Duration(1<<uint(attempts)) * time.Minute
+	return time.Duration(1<<uint(attempts)) * q.BackoffBase
 }
 
 // marshalOrNull returns nil (SQL NULL) for an empty value, so an
