@@ -42,6 +42,13 @@ func evalTranscript(occurredAt time.Time, turns ...Message) Transcript {
 	return Transcript{ID: "tr_eval", OccurredAt: occurredAt, Messages: turns}
 }
 
+// evalTranscriptWithSelfName is evalTranscript plus an explicit SelfName,
+// for fixtures that need a named multi-party transcript (self_role set to
+// a real person, not the default "user"/"assistant" convention).
+func evalTranscriptWithSelfName(occurredAt time.Time, selfName string, turns ...Message) Transcript {
+	return Transcript{ID: "tr_eval", OccurredAt: occurredAt, Messages: turns, SelfName: selfName}
+}
+
 // containsAny reports whether text mentions any of the given substrings,
 // case-insensitively — the fuzzy-match primitive. Fact phrasing is the
 // model's choice; what we assert is that the *information* survived.
@@ -170,6 +177,37 @@ func TestEval_AdversarialSuggestionsAndSpeculation(t *testing.T) {
 	t.Run("ignores uncommitted speculation", func(t *testing.T) {
 		require.False(t, factsMention(facts, "Rust"),
 			"'maybe I should learn Rust' is speculation the user did not commit to")
+	})
+}
+
+// Fixture 4: multi-party self identity (M11, DECISIONS.md). self_role
+// names Alice explicitly rather than the default "user" convention; Bob
+// is a third party. Facts about Alice must use her real name -- the
+// generic "User" label was the M11 bug (the same problem M10 fixed for
+// third parties, on the other side of it).
+func TestEval_MultiPartySelfNameNotGenericUser(t *testing.T) {
+	provider := evalProvider(t)
+	occurredAt := time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC)
+
+	facts, err := provider.Extract(context.Background(), evalTranscriptWithSelfName(occurredAt, "Alice",
+		Message{Role: "Alice", Content: "I just got a new puppy named Scout, a golden retriever."},
+		Message{Role: "Bob", Content: "Nice! I'm actually training for a half marathon in October."},
+		Message{Role: "Alice", Content: "That's awesome, good luck with training."},
+	), nil)
+	require.NoError(t, err)
+	logFacts(t, facts)
+
+	t.Run("captures Alice's own fact under her real name", func(t *testing.T) {
+		require.True(t, factsMention(facts, "Alice"), "Alice's own fact must be attributed to her by name")
+		require.True(t, factsMention(facts, "Scout", "puppy", "golden retriever"))
+	})
+	t.Run("does not fall back to the generic 'user' label", func(t *testing.T) {
+		require.False(t, factsMention(facts, "User "),
+			"a fact used the generic \"User\" label instead of Alice's real name")
+	})
+	t.Run("captures Bob's own fact attributed to him", func(t *testing.T) {
+		require.True(t, factsMention(facts, "Bob"), "Bob's own disclosure must be attributed to him by name")
+		require.True(t, factsMention(facts, "marathon", "half marathon"))
 	})
 }
 

@@ -151,8 +151,16 @@ func formatListing(listing TreeListing) string {
 	return strings.Join(listing, "\n")
 }
 
+// formatTranscript renders the {transcript} data slot. When SelfName is
+// set, it's prefixed with a bracketed identity note — this is data
+// formatting, not a change to extractionPromptTemplate's instructional
+// text, so it costs nothing on the default two-party/text-shorthand
+// paths (SelfName empty, output byte-identical to before M11).
 func formatTranscript(t Transcript) string {
 	var b strings.Builder
+	if t.SelfName != "" {
+		fmt.Fprintf(&b, "[%s is the person this memory file belongs to. Wherever the instructions above say \"the user,\" they mean %s.]\n", t.SelfName, t.SelfName)
+	}
 	for _, m := range t.Messages {
 		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 	}

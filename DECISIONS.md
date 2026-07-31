@@ -37,6 +37,7 @@ was a decision.
 | §5: `GET /memories/{path...}` and `/grep` | `GET /memories/{user_id}/{path...}` and `/memories/{user_id}/grep` | Read-side isolation matching the write-side `user_id` scoping — an ingestion-only boundary would be a leak dressed up as isolation — M9 |
 | §12.1: "single user, one tree" | Multi-user; one tree per user under `users/{id}/` | Implements the extension point §12 itself already named, not general multi-tenancy or auth (`user_id` stays trusted/client-supplied) — M9 |
 | §9: extraction prompt reproduced verbatim | `EXTRACT`/`DO NOT EXTRACT` bullets reworded | The PRD's two-party framing (only "the assistant's" statements are excluded) breaks down once real third-party human speakers stop being flattened to a literal `"assistant"` role — their own facts either got dropped or merged into the account owner's tree with no attribution. Re-run through the eval suite with no regressions — M10 |
+| (extends M10) self relabeled to `"user"` | Self keeps their own name too; a data-only identity annotation tells the model who "the user" is | Relabeling self had the same problem M10 fixed for third parties, the other side of it: every fact about the account owner came out as "User" instead of their real name. Fixed without touching instructional text — annotation lives in the `{transcript}` data slot, so the default two-party/text-shorthand prompt output stays byte-identical — M11 |
 
 ---
 
@@ -699,6 +700,59 @@ missed edge case, so it's fixed at the premise rather than patched around.
   fact with an invalid slug (`"bob B"`) was caught by validation and
   surfaced as a warning rather than corrupting anything — the no-loss
   guarantee held under real model noise again.
+
+---
+
+## M11 — Self identity, not the generic "user" label
+
+Immediate follow-up to M10, found the same way: running a multi-party
+example and reading the result. `examples/alice-team-meeting.json`
+produced *"User and Bob planned dinner for Friday August 7, 2026"* — Bob
+kept his name, but Alice's own fact used the generic label "User." Root
+cause was symmetric with M10's: `toLLMTranscript` still force-relabeled
+whichever speaker matched `self_role` to the literal string `"user"`, so
+the model never saw Alice's actual name anywhere in the transcript for
+her own turns. Beyond the awkward prose, this was a real functional gap
+too — grepping her own tree for her own name would surface nothing about
+herself, only third parties, since only *their* names survived.
+
+**The fix**: stop relabeling self too. `llm.Transcript` gained a
+`SelfName` field; `toLLMTranscript` sets it to `self_role` whenever
+that's an actual name (not the built-in `"user"`/`"text"` conventions,
+which already match the prompt's own vocabulary and need no help).
+`internal/llm/prompts.go`'s `formatTranscript` prepends a bracketed
+identity line to the `{transcript}` *data* slot when `SelfName` is set —
+e.g. `[Alice is the person this memory file belongs to. Wherever the
+instructions above say "the user," they mean Alice.]` — telling the
+model who "the user" refers to without erasing anyone's name from the
+conversation. Because this lives in the data slot, not
+`extractionPromptTemplate`'s instructional text, the default two-party
+`user`/`assistant` convention and the `{"text":...}` shorthand render
+byte-identical to before M11 (`SelfName` empty, no annotation added) —
+zero risk to the already-pinned eval fixtures for the dominant use case.
+`internal/llm/stub.go` was updated the same way as M10 required: it now
+reads `t.SelfName` (falling back to `"user"`) instead of assuming self is
+always literally `"user"`.
+
+**Verified, not assumed:**
+- Full eval suite re-run (`-tags eval`, real API): **7/7 pass** — the 6
+  from M10 unchanged (including `TestEval_RichConversation`, whose
+  default two-party transcript still correctly says *"Willow is **the
+  user's** dog"*, confirming the annotation genuinely doesn't fire for
+  that path), plus a new fixture,
+  `TestEval_MultiPartySelfNameNotGenericUser`, asserting a named
+  `self_role` fact uses the real name and never falls back to "User".
+  That fixture's real output: *"Alice got a new puppy named Scout, a
+  golden retriever"* and *"Bob is training for a half marathon in
+  October 2026"* — both attributed by name.
+- Re-ran the exact scenario that produced the original bug report
+  (Bob proposes, Alice adopts) against the live pipeline: now produces
+  *"Alice is meeting Bob for coffee on Saturday morning, August 15,
+  2026"* instead of "User and Bob...".
+- `TestSelfRoleAttributesFactsToTheRightSpeaker` (e2e) re-run against the
+  stub provider specifically — confirms the stub's `SelfName`-based
+  self-detection still works now that relabeling no longer does it for
+  the stub either.
 
 ---
 

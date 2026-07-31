@@ -438,11 +438,12 @@ func (s *E2ESuite) TestDifferentUsersHaveIsolatedTrees() {
 	s.Equal(http.StatusNotFound, status, "the same logical path must not be visible under a different user_id: %s", raw)
 }
 
-// self_role relabels only the matching speaker to "user" for extraction
-// purposes; everyone else keeps their own name (M10, DECISIONS.md) rather
-// than being flattened to "assistant". The stub provider only extracts
-// "user"-role turns (skips everything else by design), so it directly
-// proves attribution without needing a scripted or real provider.
+// self_role no longer relabels anyone's role/name in the transcript
+// (M10 stopped flattening third parties to "assistant"; M11 stopped
+// flattening self to "user" too — DECISIONS.md). The stub provider reads
+// Transcript.SelfName (falling back to "user") to know which speaker is
+// self, and only extracts that speaker's turns, so it directly proves
+// attribution without needing a scripted or real provider.
 func (s *E2ESuite) TestSelfRoleAttributesFactsToTheRightSpeaker() {
 	meeting := func(userID, selfRole string) string {
 		payload, _ := json.Marshal(map[string]any{

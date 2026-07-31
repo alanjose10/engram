@@ -1,0 +1,16 @@
+{
+  "user_id": "alice",
+  "self_role": "Alice",
+  "occurred_at": "2026-08-03T15:00:00Z",
+  "messages": [
+    {"seq": 1, "role": "Alice", "content": "Hey everyone, thanks for jumping on this call. Bob, hows the New York move going?"},
+    {"seq": 2, "role": "Bob", "content": "Good, actually - I found an apartment in Brooklyn, signing the lease this week."},
+    {"seq": 3, "role": "Chris", "content": "Congrats! By the way, I wanted to share - I just got promoted to team lead on the platform team."},
+    {"seq": 4, "role": "Alice", "content": "That's great, congrats Chris!"},
+    {"seq": 5, "role": "Chris", "content": "Thanks. I think we should switch our project tracker to Linear, it would help a lot."},
+    {"seq": 6, "role": "Alice", "content": "Maybe later, lets not deal with tool migrations right now."},
+    {"seq": 7, "role": "Bob", "content": "Speaking of catching up, are we still on for dinner next Friday?"},
+    {"seq": 8, "role": "Alice", "content": "Yes, lets do it, Friday works."},
+    {"seq": 9, "role": "Alice", "content": "Ok on the actual agenda - I've decided we're moving the launch to October, to give QA more time."}
+  ]
+}

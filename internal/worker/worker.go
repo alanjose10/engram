@@ -261,20 +261,21 @@ func selfRoleDefault(messages []transcripts.Message) string {
 }
 
 // toLLMTranscript stitches messages in seq order (AllMessages already
-// orders by seq) into the extraction input, relabeling only the speaker
-// matching selfRole to "user" — every other speaker keeps their original
-// role/name (e.g. "Bob") rather than being flattened to "assistant".
-// Most real transcripts are between actual people, not a person and an
-// AI assistant, and collapsing every third party into "assistant" made
-// it impossible for the prompt (internal/llm/prompts.go) to attribute a
-// durable fact about that person to them by name — it either got dropped
-// or silently merged into the user's own tree. The extraction prompt now
-// carries an explicit rule for this (a deliberate PRD §9 deviation,
-// tracked in DECISIONS.md), so this relabeling stays minimal: only self
-// needs normalizing, so "the user" in the prompt reliably means the
-// account owner regardless of what role string the source transcript
-// used for them. This is transient and LLM-facing only — the persisted
-// transcripts.Message.Role is only read here, never written.
+// orders by seq) into the extraction input. Nobody's role/name gets
+// rewritten anymore, with one narrow exception: the {"text":...}
+// shorthand's synthetic "text" role still relabels to "user", since it
+// isn't a named third party at all, just an internal tag for one pasted
+// blob, and "user" is the vocabulary the prompt's instructions already
+// use. Every other case — a normal two-party "user"/"assistant" chat, or
+// an explicit self_role name like "Alice" — passes roles through
+// untouched. For the explicit-name case, out.SelfName carries selfRole
+// so internal/llm/prompts.go can tell the model who "the user" refers to
+// via an identity annotation instead of erasing the name: relabeling
+// self to "user" had the same problem M10 fixed for third parties, just
+// on the other side of it — every fact about the account owner came out
+// as "User" instead of their actual name (M11, DECISIONS.md). This is
+// transient and LLM-facing only — the persisted transcripts.Message.Role
+// is only read here, never written.
 func toLLMTranscript(detail transcripts.TranscriptDetail, messages []transcripts.Message) llm.Transcript {
 	selfRole := selfRoleDefault(messages)
 	if detail.SelfRole != nil {
@@ -286,9 +287,13 @@ func toLLMTranscript(detail transcripts.TranscriptDetail, messages []transcripts
 		OccurredAt: detail.OccurredAt,
 		Messages:   make([]llm.Message, 0, len(messages)),
 	}
+	if selfRole != "user" && selfRole != "text" {
+		out.SelfName = selfRole
+	}
+	relabelTextShorthand := selfRole == "text"
 	for _, m := range messages {
 		role := m.Role
-		if m.Role == selfRole {
+		if relabelTextShorthand && m.Role == "text" {
 			role = "user"
 		}
 		out.Messages = append(out.Messages, llm.Message{Role: role, Content: m.Content})

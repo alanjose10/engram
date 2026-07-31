@@ -14,7 +14,7 @@ func rolesOf(t []transcripts.Message) []string {
 	return out
 }
 
-func TestToLLMTranscript_RelabelsSelfOnlyKeepsThirdPartyNames(t *testing.T) {
+func TestToLLMTranscript_KeepsEveryoneUnderTheirOwnNameWithExplicitSelfRole(t *testing.T) {
 	original := []transcripts.Message{
 		{Seq: 1, Role: "Alice", Content: "I'm moving to Berlin"},
 		{Seq: 2, Role: "Bob", Content: "Nice, when?"},
@@ -27,16 +27,16 @@ func TestToLLMTranscript_RelabelsSelfOnlyKeepsThirdPartyNames(t *testing.T) {
 
 	out := toLLMTranscript(detail, original)
 
+	// Nobody gets relabeled anymore (M11, DECISIONS.md) -- Alice keeps her
+	// own name too, not just Bob (M10's fix). Facts about Alice would
+	// otherwise come out as "User" instead of her actual name, the same
+	// problem M10 fixed for third parties. SelfName carries which role is
+	// self instead, so the prompt can annotate it.
 	gotRoles := make([]string, len(out.Messages))
 	for i, m := range out.Messages {
 		gotRoles[i] = m.Role
 	}
-	// Only Alice (self_role) normalizes to "user" -- Bob keeps his own name
-	// rather than being flattened to "assistant" (M10, DECISIONS.md): most
-	// real transcripts are between actual people, and collapsing every
-	// third party into "assistant" made it impossible to attribute a fact
-	// about them by name.
-	wantRoles := []string{"user", "Bob", "user"}
+	wantRoles := []string{"Alice", "Bob", "Alice"}
 	if len(gotRoles) != len(wantRoles) {
 		t.Fatalf("got %d messages, want %d", len(gotRoles), len(wantRoles))
 	}
@@ -44,6 +44,10 @@ func TestToLLMTranscript_RelabelsSelfOnlyKeepsThirdPartyNames(t *testing.T) {
 		if gotRoles[i] != wantRoles[i] {
 			t.Fatalf("message %d: got role %q, want %q", i, gotRoles[i], wantRoles[i])
 		}
+	}
+
+	if out.SelfName != "Alice" {
+		t.Fatalf("expected SelfName %q, got %q", "Alice", out.SelfName)
 	}
 
 	// The persisted, original roles must be untouched by relabeling —
@@ -66,6 +70,12 @@ func TestToLLMTranscript_DefaultsSelfRoleToUserForStructuredMessages(t *testing.
 	if out.Messages[0].Role != "user" || out.Messages[1].Role != "assistant" {
 		t.Fatalf("unexpected roles: %+v", out.Messages)
 	}
+	// "user" already matches the prompt's own vocabulary, so no identity
+	// annotation is needed -- this keeps the default two-party path's
+	// prompt output byte-identical to before M11.
+	if out.SelfName != "" {
+		t.Fatalf("expected no SelfName for the default user/assistant convention, got %q", out.SelfName)
+	}
 }
 
 func TestToLLMTranscript_DefaultsSelfRoleToTextForShorthand(t *testing.T) {
@@ -79,5 +89,10 @@ func TestToLLMTranscript_DefaultsSelfRoleToTextForShorthand(t *testing.T) {
 	out := toLLMTranscript(detail, original)
 	if len(out.Messages) != 1 || out.Messages[0].Role != "user" {
 		t.Fatalf("expected the lone text message to relabel to user, got %+v", out.Messages)
+	}
+	// The synthetic "text" role isn't a name worth annotating -- it's
+	// still relabeled to "user" directly, same as before M11.
+	if out.SelfName != "" {
+		t.Fatalf("expected no SelfName for the text shorthand, got %q", out.SelfName)
 	}
 }

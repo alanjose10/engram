@@ -26,6 +26,17 @@ type Transcript struct {
 	ID         string
 	OccurredAt time.Time
 	Messages   []Message
+
+	// SelfName, when non-empty, is the exact Message.Role value that
+	// represents the account owner in Messages (e.g. "Alice" in a
+	// multi-party transcript). It exists so the model can be told who
+	// "the user" refers to without forcing that speaker's role to the
+	// literal string "user" — which would erase their name from every
+	// fact written about them (M11, DECISIONS.md), the same problem M10
+	// fixed for third parties. Left empty for the two conventions the
+	// prompt's own vocabulary already recognizes without help: a normal
+	// two-party "user"/"assistant" chat, and the {"text":...} shorthand.
+	SelfName string
 }
 
 // TreeListing is the set of existing memory file paths, passed to both

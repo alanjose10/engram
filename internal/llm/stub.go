@@ -39,19 +39,25 @@ func (s *Stub) Extract(ctx context.Context, t Transcript, listing TreeListing) (
 		return facts, nil
 	}
 
+	// Only the account owner's own turns. internal/worker.toLLMTranscript no
+	// longer relabels self to "user" when self_role is an explicit name
+	// (M11, DECISIONS.md) — it sets t.SelfName instead and lets the real
+	// prompt's identity annotation carry that signal. The stub has no
+	// annotation to read, so it uses the same signal directly: t.SelfName
+	// when set, else "user" (the default two-party/text-shorthand
+	// convention, where self's role already literally is "user").
+	selfRole := "user"
+	if t.SelfName != "" {
+		selfRole = t.SelfName
+	}
+
 	var facts []Fact
 	for _, m := range t.Messages {
-		// Only the account owner's own turns: internal/worker.toLLMTranscript
-		// relabels exactly one speaker to "user" (self_role, or the
-		// "user"/"assistant" convention's default) and leaves everyone else
-		// under their original role/name, so "not user" is the correct
-		// exclusion test here — not the old "== assistant", which stopped
-		// covering third-party human speakers once they stopped being
-		// flattened to a literal "assistant" role (M10, DECISIONS.md). The
-		// stub deliberately does not attempt the real prompt's "attribute a
-		// third party's own fact to them by name" judgment call — that needs
-		// real extraction quality, not deterministic plumbing.
-		if m.Role != "user" {
+		// The stub deliberately does not attempt the real prompt's
+		// "attribute a third party's own fact to them by name" judgment
+		// call — that needs real extraction quality, not deterministic
+		// plumbing.
+		if m.Role != selfRole {
 			continue
 		}
 		text := strings.TrimSpace(m.Content)
