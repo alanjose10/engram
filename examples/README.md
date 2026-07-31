@@ -58,6 +58,36 @@ which contains a `/`) for his marathon fact; validation caught it and
 recorded a warning rather than silently dropping the fact or writing a
 bad path. Worth re-checking on every run since model output isn't fixed.
 
+**`alice-thirdparty-info.json`** — `self_role: "Alice"`, but the *other*
+speaker (`Bob`) shares durable personal news about himself (moving
+cities, an upcoming birthday) mid-conversation. Tests third-party
+attribution: does Bob's own disclosure get correctly recorded as *his*,
+or does it get dropped or merged into Alice's tree unattributed?
+
+```bash
+curl -X POST localhost:8080/transcripts -H 'Content-Type: application/json' -d @examples/alice-thirdparty-info.json
+
+# after it completes:
+curl -s "localhost:8080/memories/<user_id used above>/?recursive=true"
+```
+
+**Originally found a real bug, since fixed (M10, `DECISIONS.md`):** the
+first run of this exact test showed Bob's move written into *Alice's*
+tree with the attribution stripped (`"Moving to New York in early August
+2026."`, no subject), and his birthday fact dropped entirely. Root cause
+was `toLLMTranscript` relabeling every non-self speaker to the literal
+role `"assistant"`, which erased *which* third party the content was
+about. Fixed by keeping third parties under their own name/role instead
+of relabeling them, plus an explicit prompt rule for attributing a third
+party's own facts to them by name. Re-running this example now correctly
+produces `people/bob.md` (*"Bob is moving to New York"*) and
+`events/2026-08-bob-birthday.md` (*"Bob's birthday is the first week of
+August 2026, right before his move to New York"*) under whatever
+`user_id` you ingest with — still worth re-running after any future
+change to `self_role` handling or the extraction prompt, since a silent
+regression back to "dropped or misattributed" would be easy to miss
+otherwise.
+
 **`personal-text-shorthand.json`** — unambiguous first-person personal
 content via the `{"text": ...}` ingestion shorthand (no `messages`
 array). Confirms the shorthand's default `self_role` (`"text"`, which

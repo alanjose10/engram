@@ -438,12 +438,11 @@ func (s *E2ESuite) TestDifferentUsersHaveIsolatedTrees() {
 	s.Equal(http.StatusNotFound, status, "the same logical path must not be visible under a different user_id: %s", raw)
 }
 
-// self_role relabels each speaker for extraction purposes (own section of
-// the plan) without touching the PRD-verbatim extraction prompt: the
-// speaker matching self_role becomes "user", everyone else "assistant" —
-// and the stub provider already only extracts "user"-role turns (it skips
-// "assistant" ones by design), so it directly proves attribution without
-// needing a scripted or real provider.
+// self_role relabels only the matching speaker to "user" for extraction
+// purposes; everyone else keeps their own name (M10, DECISIONS.md) rather
+// than being flattened to "assistant". The stub provider only extracts
+// "user"-role turns (skips everything else by design), so it directly
+// proves attribution without needing a scripted or real provider.
 func (s *E2ESuite) TestSelfRoleAttributesFactsToTheRightSpeaker() {
 	meeting := func(userID, selfRole string) string {
 		payload, _ := json.Marshal(map[string]any{

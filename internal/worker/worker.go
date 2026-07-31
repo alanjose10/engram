@@ -261,17 +261,20 @@ func selfRoleDefault(messages []transcripts.Message) string {
 }
 
 // toLLMTranscript stitches messages in seq order (AllMessages already
-// orders by seq) into the extraction input, relabeling each message's
-// role for the LLM's benefit: the speaker matching selfRole becomes
-// "user", everyone else becomes "assistant". This is transient and
-// LLM-facing only — internal/llm/prompts.go's extraction prompt is
-// reproduced verbatim from PRD §9 and must not change, but its existing
-// "assistant's statements are excluded unless the user adopted them"
-// rule is exactly the semantics wanted for third-party speakers in a
-// multi-person transcript too, so reusing "assistant" as the generic
-// non-self bucket relabels without needing any prompt change. The
-// persisted transcripts.Message.Role (e.g. "Alice", "Bob") is untouched
-// by this — it's only read here, never written.
+// orders by seq) into the extraction input, relabeling only the speaker
+// matching selfRole to "user" — every other speaker keeps their original
+// role/name (e.g. "Bob") rather than being flattened to "assistant".
+// Most real transcripts are between actual people, not a person and an
+// AI assistant, and collapsing every third party into "assistant" made
+// it impossible for the prompt (internal/llm/prompts.go) to attribute a
+// durable fact about that person to them by name — it either got dropped
+// or silently merged into the user's own tree. The extraction prompt now
+// carries an explicit rule for this (a deliberate PRD §9 deviation,
+// tracked in DECISIONS.md), so this relabeling stays minimal: only self
+// needs normalizing, so "the user" in the prompt reliably means the
+// account owner regardless of what role string the source transcript
+// used for them. This is transient and LLM-facing only — the persisted
+// transcripts.Message.Role is only read here, never written.
 func toLLMTranscript(detail transcripts.TranscriptDetail, messages []transcripts.Message) llm.Transcript {
 	selfRole := selfRoleDefault(messages)
 	if detail.SelfRole != nil {
@@ -284,7 +287,7 @@ func toLLMTranscript(detail transcripts.TranscriptDetail, messages []transcripts
 		Messages:   make([]llm.Message, 0, len(messages)),
 	}
 	for _, m := range messages {
-		role := "assistant"
+		role := m.Role
 		if m.Role == selfRole {
 			role = "user"
 		}

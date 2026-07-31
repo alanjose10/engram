@@ -14,7 +14,7 @@ func rolesOf(t []transcripts.Message) []string {
 	return out
 }
 
-func TestToLLMTranscript_RelabelsBySelfRole(t *testing.T) {
+func TestToLLMTranscript_RelabelsSelfOnlyKeepsThirdPartyNames(t *testing.T) {
 	original := []transcripts.Message{
 		{Seq: 1, Role: "Alice", Content: "I'm moving to Berlin"},
 		{Seq: 2, Role: "Bob", Content: "Nice, when?"},
@@ -31,7 +31,12 @@ func TestToLLMTranscript_RelabelsBySelfRole(t *testing.T) {
 	for i, m := range out.Messages {
 		gotRoles[i] = m.Role
 	}
-	wantRoles := []string{"user", "assistant", "user"}
+	// Only Alice (self_role) normalizes to "user" -- Bob keeps his own name
+	// rather than being flattened to "assistant" (M10, DECISIONS.md): most
+	// real transcripts are between actual people, and collapsing every
+	// third party into "assistant" made it impossible to attribute a fact
+	// about them by name.
+	wantRoles := []string{"user", "Bob", "user"}
 	if len(gotRoles) != len(wantRoles) {
 		t.Fatalf("got %d messages, want %d", len(gotRoles), len(wantRoles))
 	}

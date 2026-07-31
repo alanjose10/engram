@@ -6,11 +6,21 @@ import (
 	"strings"
 )
 
-// The two prompts below are reproduced verbatim from PRD §9, with the
-// {placeholder} interpolation points the PRD itself defines. Keeping them
-// word-for-word matters: §10 evals score extraction recall/precision and
-// merge edit quality against these exact instructions, so an "improvement"
-// here invalidates the fixtures rather than beating them.
+// Both prompts started as PRD §9 verbatim, with the {placeholder}
+// interpolation points the PRD itself defines. mergePromptTemplate still
+// is. extractionPromptTemplate is a deliberate, tracked deviation as of
+// M10 (see DECISIONS.md): the PRD's DO NOT EXTRACT rule only excluded
+// "the assistant's" statements, which quietly broke down once a
+// transcript's third-party speakers stopped being flattened to a literal
+// "assistant" role (internal/worker.toLLMTranscript) — a real third
+// party's own disclosures either got dropped or silently merged into the
+// account owner's tree with no attribution. The EXTRACT/DO NOT EXTRACT
+// wording below was updated to name that case explicitly. Keeping the
+// rest word-for-word still matters: §10 evals score extraction
+// recall/precision and merge edit quality against these instructions, so
+// an unreviewed "improvement" invalidates the fixtures rather than
+// beating them — this change was run back through the eval suite rather
+// than assumed safe.
 //
 // TODO: prompt caching. The natural split is a cached static instruction
 // prefix + a volatile data suffix, but the extraction prompt interpolates
@@ -31,6 +41,8 @@ EXTRACT:
 - Stable identity facts (name, location, job, family, possessions)
 - Preferences (communication style, tastes, tools, routines)
 - People and pets that recur in the person's life, and their attributes
+- Facts another speaker in the conversation shares about themselves —
+  attribute these to that speaker by name, not to the user
 - Ongoing projects/threads and any change in their state
 - Decisions made, and the stated reason
 - Significant dated events, past or planned
@@ -39,8 +51,9 @@ EXTRACT:
 DO NOT EXTRACT:
 - Greetings, chitchat, meta-conversation ("can you repeat that")
 - One-off logistics with no future relevance ("running 5 minutes late")
-- The assistant's suggestions or statements — unless the user explicitly
-  adopted one (then extract it as the user's decision)
+- Suggestions or proposals from an AI assistant or another speaker that
+  the user has not committed to — unless the user explicitly adopted
+  one (then extract it as the user's decision)
 - Speculation the user did not commit to ("maybe I should learn Rust")
 - Anything already implied by a stronger extracted fact
 

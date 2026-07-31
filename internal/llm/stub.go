@@ -41,9 +41,17 @@ func (s *Stub) Extract(ctx context.Context, t Transcript, listing TreeListing) (
 
 	var facts []Fact
 	for _, m := range t.Messages {
-		// Only user turns: the assistant's own suggestions are explicitly
-		// out of scope for extraction (PRD §9).
-		if m.Role == "assistant" {
+		// Only the account owner's own turns: internal/worker.toLLMTranscript
+		// relabels exactly one speaker to "user" (self_role, or the
+		// "user"/"assistant" convention's default) and leaves everyone else
+		// under their original role/name, so "not user" is the correct
+		// exclusion test here — not the old "== assistant", which stopped
+		// covering third-party human speakers once they stopped being
+		// flattened to a literal "assistant" role (M10, DECISIONS.md). The
+		// stub deliberately does not attempt the real prompt's "attribute a
+		// third party's own fact to them by name" judgment call — that needs
+		// real extraction quality, not deterministic plumbing.
+		if m.Role != "user" {
 			continue
 		}
 		text := strings.TrimSpace(m.Content)

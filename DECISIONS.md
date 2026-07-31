@@ -33,9 +33,10 @@ was a decision.
 | §7: `_schema.md` reserved | Reserved for **writes**, fully readable | §7 also says it "is itself greppable" — the two clauses are about different verbs — M6 |
 | §10: one `-slow` flag | Three tags: `integration`, `e2e`, `eval` | Different prerequisites (Docker / running stack / paid API key) — M7 |
 | §11: `WORKER_CONCURRENCY`, retry/backoff env vars | Not configurable | Backoff/attempts are constants. Cross-*process* scaling is now safe via user_id partitioning + a per-user advisory lock (`--scale worker=N`) — see M9. There is still no intra-process `WORKER_CONCURRENCY` goroutine pool |
-| §4: no `user_id`/`self_role` on a transcript | Both added; `user_id` required, `self_role` optional | Needed to scope and parallelize by tenant, and to attribute facts correctly in a multi-party transcript, without touching the PRD-verbatim extraction prompt — M9 |
+| §4: no `user_id`/`self_role` on a transcript | Both added; `user_id` required, `self_role` optional | Needed to scope and parallelize by tenant, and to attribute facts correctly in a multi-party transcript — M9 |
 | §5: `GET /memories/{path...}` and `/grep` | `GET /memories/{user_id}/{path...}` and `/memories/{user_id}/grep` | Read-side isolation matching the write-side `user_id` scoping — an ingestion-only boundary would be a leak dressed up as isolation — M9 |
 | §12.1: "single user, one tree" | Multi-user; one tree per user under `users/{id}/` | Implements the extension point §12 itself already named, not general multi-tenancy or auth (`user_id` stays trusted/client-supplied) — M9 |
+| §9: extraction prompt reproduced verbatim | `EXTRACT`/`DO NOT EXTRACT` bullets reworded | The PRD's two-party framing (only "the assistant's" statements are excluded) breaks down once real third-party human speakers stop being flattened to a literal `"assistant"` role — their own facts either got dropped or merged into the account owner's tree with no attribution. Re-run through the eval suite with no regressions — M10 |
 
 ---
 
@@ -627,6 +628,77 @@ the rest of the project).
   bucket as `GET /transcripts/:id` staying unscoped (transcript IDs are
   unguessable ULIDs, and the agreed scope for this milestone was the
   memory-tree reads specifically).
+
+---
+
+## M10 — Third-party attribution in multi-party transcripts
+
+Found by testing M9's `self_role` against a real model rather than trusting
+the design: given a transcript where `self_role: "Alice"` and the other
+speaker (`Bob`) discloses durable facts about himself (moving cities, an
+upcoming birthday), the facts either got dropped entirely, or got written
+into *Alice's own tree* with the subject stripped out — `"Moving to New
+York in early August 2026."`, no mention of Bob. Read back cold, that
+reads as Alice's own move. Saved as `examples/alice-thirdparty-info.json`
+so this is a standing regression check, not a one-off finding.
+
+**Root cause**: M9's `toLLMTranscript` relabeled every non-self speaker to
+the literal role `"assistant"`, reusing the extraction prompt's existing
+"exclude the assistant's statements unless adopted" rule as the generic
+"exclude third parties unless adopted" rule. That erased *which* third
+party the content was about, and the PRD's prompt (§9) was written
+assuming the only non-user speaker is an AI assistant with no life of its
+own worth recording facts about — a framing this project's actual use
+case doesn't match. As the user put it: *"Almost all the transcripts fed
+into the system will be between actual people, not an AI assistant."*
+That's a correction to a premise the PRD itself carried in, not just a
+missed edge case, so it's fixed at the premise rather than patched around.
+
+**The fix, two parts:**
+
+1. **`internal/worker/worker.go`'s `toLLMTranscript`**: only the speaker
+   matching `self_role` gets normalized to `"user"` now; everyone else
+   keeps their original role/name (`"Bob"`, not `"assistant"`). One line
+   (`role := m.Role` instead of `role := "assistant"`). Zero behavior
+   change for the two cases this doesn't apply to: a normal two-party
+   `user`/`assistant` chat already has `"assistant"` as the other role
+   literally, and the `{"text":...}` shorthand has only one message — so
+   every existing eval fixture and the whole non-multi-party test surface
+   is unaffected by construction, not just by re-testing it.
+2. **`internal/llm/prompts.go`'s `extractionPromptTemplate`** — no longer
+   PRD §9 verbatim, a deliberate tracked deviation:
+   - `EXTRACT` gains: *"Facts another speaker in the conversation shares
+     about themselves — attribute these to that speaker by name, not to
+     the user."*
+   - `DO NOT EXTRACT`'s assistant-suggestions bullet reworded from
+     *"The assistant's suggestions or statements"* to *"Suggestions or
+     proposals from an AI assistant or another speaker that the user has
+     not committed to"* — still excludes an unadopted proposal from
+     either an AI or a real person, but no longer also excludes a real
+     person's own durable facts about themselves.
+   - `internal/llm/stub.go`'s default extraction path updated to match:
+     it filtered on `role == "assistant"` before, now filters on
+     `role != "user"` (the actual invariant `toLLMTranscript` now
+     guarantees). The stub deliberately does *not* attempt the new
+     "attribute a third party's fact to them" judgment call itself — that
+     needs real extraction quality, not deterministic plumbing, so this
+     new capability is real-model-only, same posture as everything else
+     the stub simplifies.
+
+**Verified, not assumed:**
+- Full eval suite re-run (`-tags eval`, real API): **6/6 pass**, including
+  the adversarial fixture that specifically checks an unadopted AI
+  suggestion (CockroachDB) stays excluded — confirms the reworded DO NOT
+  EXTRACT bullet didn't loosen the original guarantee.
+- `examples/alice-thirdparty-info.json` re-run against the fixed
+  pipeline: Bob's move now lands in `people/bob.md` (*"Bob is moving to
+  New York"*, correctly attributed), and his previously-dropped birthday
+  fact now survives too, correctly date-resolved:
+  `events/2026-08-bob-birthday.md` → *"Bob's birthday is the first week
+  of August 2026, right before his move to New York."* A near-duplicate
+  fact with an invalid slug (`"bob B"`) was caught by validation and
+  surfaced as a warning rather than corrupting anything — the no-loss
+  guarantee held under real model noise again.
 
 ---
 
