@@ -1,5 +1,3 @@
-// Command app is engram's single binary. Subcommands share one codebase
-// and one bootstrap path (PRD §2): api, worker, all.
 package main
 
 import (

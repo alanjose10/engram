@@ -34,17 +34,7 @@ under different `user_id`s. Confirm tree isolation after both complete:
 ```bash
 curl -s "localhost:8080/memories/priya/?recursive=true"
 curl -s "localhost:8080/memories/marcus/?recursive=true"
-
-# cross-user reads must 404 -- swap the paths and the user_id in the URL
-curl -o /dev/null -w '%{http_code}\n' localhost:8080/memories/priya/projects/some-marcus-file.md
 ```
-
-Last real run: Priya's transcript cleared the extraction bar for exactly
-one fact (`people/biscuit.md`) — the job/project statements didn't make
-the cut that time, which is a legitimate model judgment call, not a
-pipeline bug (real extraction isn't deterministic the way the stub is;
-re-running may extract differently). Marcus's produced four files
-(`profile.md`, a project, a person, a project).
 
 **`0003_meeting-priya.json`** / **`0004_meeting-marcus.json`** — the
 *same* five-message, two-speaker (`Priya`/`Marcus`) planning
@@ -58,16 +48,6 @@ curl -s "localhost:8080/memories/priya/projects/retrofit-inspection.md?format=js
 curl -s "localhost:8080/memories/marcus/projects/retrofit-inspection.md?format=json"
 ```
 
-Last real run: Priya's copy contained only her own statement (the
-September launch date); her one-off "taking the cat to the vet" logistics
-line was correctly excluded as not durable. Marcus's copy contained his
-own agreement plus his checklist commitment, and *not* Priya's vet
-appointment. Marcus's job also came back `completed_with_warnings` once
-— the model proposed an invalid slug (`projects/chicago-marathon-2026`,
-which contains a `/`) for his marathon fact; validation caught it and
-recorded a warning rather than silently dropping the fact or writing a
-bad path. Worth re-checking on every run since model output isn't fixed.
-
 **`0005_personal-text-shorthand.json`** — unambiguous first-person
 personal content via the `{"text": ...}` ingestion shorthand (no
 `messages` array). Confirms the shorthand's default `self_role`
@@ -78,8 +58,6 @@ coming back empty:
 ```bash
 curl -s "localhost:8080/memories/textshorthand-check/?recursive=true"
 ```
-
-Last real run: four files (`profile.md`, an event, a person, a project).
 
 **`0006_alice-thirdparty-info.json`** — `self_role: "Alice"`, but the
 *other* speaker (`Bob`) shares durable personal news about himself
@@ -127,25 +105,3 @@ curl -s "localhost:8080/memories/alice/knowledge/project-tracker-tools.md?format
 curl -s "localhost:8080/memories/alice/events/2026-08-dinner-bob.md?format=json"
 curl -s "localhost:8080/memories/alice/projects/product-launch.md?format=json"
 ```
-
-Last real run: all five facts landed correctly, attributed by name
-throughout (*"Alice and Bob planned dinner"*, not *"User and Bob"* — the
-M11 fix, `DECISIONS.md`), with zero warnings.
-
-## Not included here
-
-- **A real caption-style transcript** (`files/how_to_make_stress_your_friend.txt`)
-  — convert and post via `scripts/ingest_transcript.py`. Notably, this
-  *specific* transcript (a TED talk) reliably extracts **zero** facts even
-  though it's grammatically first-person: it reads as a public speech
-  (audience laughter/applause markers, an interviewer Q&A at the end)
-  rather than personal disclosure, and a real model apparently picks up
-  on that distinction. Useful as a deliberate "should this extract
-  nothing" regression check, distinct from the shorthand example above.
-- **Idempotency replay** — no separate fixture needed; run
-  `scripts/ingest_transcript.py <file> --user-id <id> --post --poll --auto-idempotency-key`
-  twice and confirm the second call returns `200` with the same
-  transcript `id` instead of `201`. (`scripts/seed_examples.go` above
-  demonstrates the same property across this whole directory at once.)
-- **Cross-process parallelism** — `scripts/demo-scale.sh` generates its
-  own transcripts on the fly rather than reading from fixtures.

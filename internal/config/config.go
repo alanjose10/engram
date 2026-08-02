@@ -45,13 +45,9 @@ func Load() (Config, error) {
 		S3AccessKey: os.Getenv("S3_ACCESS_KEY"),
 		S3SecretKey: os.Getenv("S3_SECRET_KEY"),
 		S3UseSSL:    getEnv("S3_USE_SSL", "false") == "true",
-		// Defaults to the stub so a reviewer can run the whole pipeline
-		// without an API key (PRD §3).
 		LLMProvider: getEnv("LLM_PROVIDER", "stub"),
 		LLMAPIKey:   os.Getenv("LLM_API_KEY"),
-		// Left empty when unset: the provider owns its own default, so
-		// config does not need to import the llm package to know it.
-		LLMModel: os.Getenv("LLM_MODEL"),
+		LLMModel:    os.Getenv("LLM_MODEL"),
 	}
 
 	maxAttempts, err := strconv.Atoi(getEnv("WORKER_MAX_ATTEMPTS", "3"))

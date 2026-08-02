@@ -19,6 +19,7 @@ services:
     image: minio/minio:latest
     command: server /data --console-address ":9001"
     environment:
+      # TODO: move to env
       MINIO_ROOT_USER: engram
       MINIO_ROOT_PASSWORD: engram123
     ports:
