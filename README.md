@@ -47,6 +47,18 @@ Package layout:
 | `internal/objectstore` | MinIO wrapper + the memory tree's read/write surface. |
 | `internal/httpapi` | HTTP handlers only — a thin adapter over the packages above. |
 
+## Design notes
+
+**A monolith, on purpose.** `api` and `worker` are two subcommands of one binary, sharing one codebase
+and one Postgres/MinIO — run together (`app all`) or as separate processes (`app api` + `app worker`).
+For this scale this is sufficient and `worker` can scale out independently (`--scale worker=N`)
+without any of this changing.
+
+**Postgres as the job queue** `jobs` is a plain table claimed via `SELECT ... FOR UPDATE SKIP LOCKED`,
+inserted in the same transaction as the transcript it belongs to — keeps it simple. This holds up to
+thousands of jobs/sec; past that, we can split this into separately-deployed services and have a
+message queue in between. A transactional outbox pattern can be used to guarantee no events are lost.
+
 ## Run it (Docker, one command)
 
 ```
