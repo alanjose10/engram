@@ -195,9 +195,9 @@ All three resolved — see M13 below. `WORKER_CONCURRENCY` itself stays a delibe
 - [x] Worker: `processNext` acquires the lock between claim and process; `treeListing`/`applyFile` scoped to the claimed job's user; `toLLMTranscript` relabels roles by `self_role` without touching the PRD-verbatim extraction prompt
 - [x] Read API: `GET /memories/{user_id}/{path...}` and `/memories/{user_id}/grep`, with `_schema.md` merged back in at the root (it lives outside every user's prefix)
 - [x] Tests: unit (`user_id`/`self_role` validation, `UserPath`, role relabeling), integration (`user_parallelism_test.go` — cross-user overlap, same-user non-overlap, requeue-without-burning-attempts, all live against real Postgres), e2e (tree isolation between users, self_role attribution, the `ServeMux` empty-segment redirect quirk)
-- [x] Live demo: `scripts/demo-scale.sh` — `--scale worker=3`, concurrent multi-user ingestion, log-based proof of both properties, SQL check that every job reaches a terminal status
+- [x] Live demo: `docker compose up --scale worker=3`, concurrent multi-user ingestion, log-based proof of both properties, SQL check that every job reaches a terminal status
 
-Verified live: full unit suite green; integration suite green (including the new parallelism suite) against real Postgres + MinIO; e2e suite green (12 tests) against a rebuilt `docker compose up -d --build` stack; `scripts/demo-scale.sh` run against `--scale worker=3` — 9/9 jobs completed, log analysis confirmed cross-user overlap occurred and same-user jobs never overlapped (paired by `job_id` so contention-and-requeue isn't miscounted as a violation).
+Verified live: full unit suite green; integration suite green (including the new parallelism suite) against real Postgres + MinIO; e2e suite green (12 tests) against a rebuilt `docker compose up -d --build` stack; a live run against `--scale worker=3` — 9/9 jobs completed, log analysis confirmed cross-user overlap occurred and same-user jobs never overlapped (paired by `job_id` so contention-and-requeue isn't miscounted as a violation).
 
 Left open (see `DECISIONS.md` → M9): an `Idempotency-Key` reused across two different `user_id`s isn't addressed; `GET /transcripts/:id` stays unscoped (agreed scope was the memory-tree reads specifically).
 

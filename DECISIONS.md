@@ -621,9 +621,9 @@ the rest of the project).
   each with their own pool. `user_parallelism_test.go` runs several
   `*worker.Worker` instances as goroutines racing the real `Queue`
   against real Postgres, which exercises identical locking behavior to
-  `docker compose up --scale worker=N`; `scripts/demo-scale.sh` runs the
-  latter directly as the live counterpart, parsing worker logs to prove
-  both directions (cross-user overlap, same-user non-overlap) instead of
+  `docker compose up --scale worker=N` — run live as the direct
+  counterpart during development, parsing worker logs to confirm both
+  directions (cross-user overlap, same-user non-overlap) instead of
   asserting on the first request/response and stopping there.
 - **Left open:** an `Idempotency-Key` reused across two different
   `user_id`s isn't addressed — same-hash-plus-same-key would currently
