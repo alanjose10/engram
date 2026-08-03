@@ -885,3 +885,27 @@ instead, even if it has a target date."*
   require specific inputs (large integers past 2^53, a slow in-flight
   request during shutdown, a literal `metadata: null`) that a
   straight-line verification pass doesn't naturally produce.
+- **A losing racer's error-recovery query must release its transaction's
+  connection first.** CI's `TestConcurrentSameKeyYieldsOneTranscript`
+  (M1's idempotency-key race test, 8 concurrent racers) hung until the
+  10-minute test-binary timeout killed it, taken down as a deadlock, not
+  a flake. Root cause: when `Store.Create`'s INSERT loses the
+  idempotency-key race (`23505` on `transcripts_idempotency_key_uniq`),
+  it re-queries via `s.findByIdempotencyKey`, which runs on `s.pool`
+  directly — a second, independent connection — while the losing
+  transaction's own connection was still checked out (`defer
+  tx.Rollback` only fires when `Create` returns). Postgres also aborts a
+  transaction after a failed statement, so the transaction's connection
+  couldn't be reused for the recovery query even if we'd tried. Once
+  enough concurrent racers exceeded the pool's `MaxConns` (pgx defaults
+  to `max(4, NumCPU)`, small on CI runners), every connection ended up
+  pinned by a losing transaction waiting on a connection that only frees
+  when another losing transaction rolls back — all of them stuck the
+  same way. Reproduced locally by pinning the test pool to
+  `pool_max_conns=4` (same test passed unconstrained on a
+  higher-core-count machine, which is why it hadn't surfaced before
+  CI). Fixed by calling `tx.Rollback(ctx)` explicitly before the
+  recovery query, releasing the connection first. General rule: any
+  error-recovery path that runs a follow-up query outside the current
+  (now-aborted) transaction must release that transaction's connection
+  before acquiring another one.

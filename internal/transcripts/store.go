@@ -87,7 +87,15 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (CreateResult, error
 			pgErr.Code == "23505" && pgErr.ConstraintName == idempotencyKeyConstraint {
 			// Lost a race against a concurrent request with the same key;
 			// the pre-check above was only an optimization, so resolve it
-			// exactly as that path does.
+			// exactly as that path does. Roll back first: the failed INSERT
+			// left tx aborted (so it can't be reused) and still holding a
+			// pool connection, and findByIdempotencyKey below acquires a
+			// second connection via s.pool. Under enough concurrent racers,
+			// every connection ends up pinned by an open tx waiting on a
+			// connection that only frees when another blocked tx rolls
+			// back — a pool deadlock. Releasing this tx's connection
+			// before requerying avoids it.
+			_ = tx.Rollback(ctx)
 			existing, status, ferr := s.findByIdempotencyKey(ctx, *in.IdempotencyKey)
 			if ferr != nil {
 				return CreateResult{}, ferr
